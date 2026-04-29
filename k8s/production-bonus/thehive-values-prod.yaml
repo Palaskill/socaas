@@ -1,0 +1,61 @@
+thehive:
+  clusterMinNodesCount: 1
+  replicas: 1
+  resources:
+    requests:
+      cpu: "1"
+      memory: "2Gi"
+    limits:
+      cpu: "4"
+      memory: "4Gi"
+  jvmOpts: "-Xms2g -Xmx2g -Xmn300m"
+
+cassandra:
+  enabled: true
+  cluster:
+    replicaCount: 1
+  resources:
+    requests:
+      cpu: "1"
+      memory: "4Gi"
+    limits:
+      cpu: "4"
+      memory: "8Gi"
+  jvm:
+    maxHeapSize: "4G"
+    newHeapSize: "800M"
+  persistence:
+    storageClass: "standard" # Vérifier la storageClass du vrai cluster
+    size: "50Gi"
+
+elasticsearch:
+  enabled: true
+  replicas: 1
+  minimumMasterNodes: 1
+  resources:
+    requests:
+      cpu: "1"
+      memory: "4Gi"
+    limits:
+      cpu: "4"
+      memory: "8Gi"
+  esJavaOpts: "-Xms4g -Xmx4g"
+  volumeClaimTemplate:
+    storageClassName: "standard"
+    accessModes: [ "ReadWriteOnce" ]
+    resources:
+      requests:
+        storage: "50Gi"
+
+minio:
+  enabled: true
+  mode: standalone
+  replicas: 1
+  resources:
+    requests:
+      memory: "512Mi"
+    limits:
+      memory: "1024Mi"
+  persistence:
+    storageClass: "standard"
+    size: "20Gi"

@@ -1,0 +1,62 @@
+thehive:
+  clusterMinNodesCount: 1
+  replicas: 1
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "512Mi"
+    limits:
+      cpu: "1000m"
+      memory: "1024Mi"
+  jvmOpts: "-Xms512m -Xmx512m -Xmn128m"
+
+cassandra:
+  enabled: true
+  cluster:
+    replicaCount: 1
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "512Mi"
+    limits:
+      cpu: "500m"
+      memory: "1536Mi"
+  jvm:
+    maxHeapSize: "1024M"
+    newHeapSize: "256M"
+    extraOpts: "-Xms1024m -Xmx1024m -Xmn256m"
+  persistence:
+    storageClass: "standard"
+    size: "2Gi"
+
+elasticsearch:
+  enabled: true
+  replicas: 1
+  minimumMasterNodes: 1
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "512Mi"
+    limits:
+      cpu: "500m"
+      memory: "1024Mi"
+  esJavaOpts: "-Xms512m -Xmx512m"
+  volumeClaimTemplate:
+    storageClassName: "standard"
+    accessModes: [ "ReadWriteOnce" ]
+    resources:
+      requests:
+        storage: 2Gi
+
+minio:
+  enabled: true
+  mode: standalone
+  replicas: 1
+  resources:
+    requests:
+      memory: "128Mi"
+    limits:
+      memory: "256Mi"
+  persistence:
+    storageClass: "standard"
+    size: "2Gi"
