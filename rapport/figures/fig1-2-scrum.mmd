@@ -1,0 +1,6 @@
+flowchart LR
+    PB["Product Backlog<br/>(encadrant = PO)"] --> SP["Sprint Backlog"]
+    SP --> S(("Sprint<br/>1–2 semaines"))
+    S --> INC["Incrément<br/>livrable testé"]
+    INC --> REV["Revue de sprint"]
+    REV -- "feedback" --> PB

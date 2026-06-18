@@ -1,0 +1,15 @@
+flowchart TB
+    subgraph MONO["Monolithique (centralisé)"]
+        direction TB
+        L1["Logs"] --> M1[("SIEM unique<br/>collecte + index + UI")]
+        L2["Logs"] --> M1
+        M1 --> U1["Analyste"]
+    end
+    subgraph DIST["Distribué (cloud-native)"]
+        direction TB
+        L3["Logs"] --> CO["Collecteurs"]
+        CO --> IX[("Indexer répliqué")]
+        IX --> API["API / Manager"]
+        API --> UI["Dashboard"]
+        UI --> U2["Analyste"]
+    end

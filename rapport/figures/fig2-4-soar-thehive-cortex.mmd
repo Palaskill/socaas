@@ -1,0 +1,6 @@
+flowchart LR
+    AL["Alerte<br/>(Wazuh/Suricata)"] --> TH["TheHive<br/>Case management"]
+    TH --> OBS["Observables<br/>(IP, hash, URL)"]
+    OBS --> CX["Cortex<br/>Analyzers"]
+    CX -- "enrichissement<br/>(GeoIP, réputation…)" --> TH
+    TH --> AN["Analyste SOC<br/>(décision)"]

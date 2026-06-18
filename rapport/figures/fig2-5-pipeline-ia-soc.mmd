@@ -1,0 +1,11 @@
+flowchart TB
+    A["Alerte TheHive"] --> DUP{"Duplicat /<br/>flood ?"}
+    DUP -- oui --> SKIP["Collapse / triage<br/>heuristique"]
+    DUP -- non --> KB["Knowledge base<br/>Suricata"]
+    KB --> N1["Triage N1<br/>(LLM qwen2:1.5b, JSON)"]
+    N1 --> FLOOR["Floor de sévérité<br/>déterministe"]
+    FLOOR --> VP{"VRAI_POSITIF ?"}
+    VP -- non --> PATCH["PATCH TheHive<br/>(N1 seul)"]
+    VP -- oui --> N2["Investigation N2<br/>(playbook déterministe)"]
+    N2 --> PATCH
+    SKIP --> PATCH

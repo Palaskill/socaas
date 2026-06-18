@@ -1,0 +1,92 @@
+% =====================================================================
+%  Annexes
+%  (les listings A et B incluent des copies ASCII des fichiers du dépôt,
+%   générées pour la mise en page ; les sources complètes restent dans k8s/)
+% =====================================================================
+\definecolor{pfeheader}{HTML}{1F3B57}
+\definecolor{pferow}{HTML}{EAF0F6}
+
+\appendix
+
+\chapter{Fichiers YAML}
+\label{annexe:yaml}
+Cette annexe reproduit les manifests de sécurité et d'orchestration les plus
+représentatifs. L'intégralité des manifests est disponible dans le répertoire
+\texttt{k8s/} et \texttt{wazuh-kubernetes/} du dépôt.
+
+\lstinputlisting[caption={RBAC : ServiceAccounts, Roles et RoleBindings (\texttt{rbac-policies.yaml}).},label={lst:rbac}]{annexes/rbac-policies.yaml.txt}
+
+\lstinputlisting[caption={NetworkPolicies Zero-Trust (\texttt{network-policies.yaml}).},label={lst:netpol}]{annexes/network-policies.yaml.txt}
+
+\lstinputlisting[caption={Déploiement Ollama (\texttt{ollama-deployment.yaml}).},label={lst:ollama}]{annexes/ollama-deployment.yaml.txt}
+
+\lstinputlisting[caption={HorizontalPodAutoscaler du Wazuh Manager (\texttt{wazuh-hpa.yaml}).},label={lst:hpa-annexe}]{annexes/wazuh-hpa.yaml.txt}
+
+\chapter{Scripts Python}
+\label{annexe:python}
+Les deux scripts du pipeline d'intégration et d'analyse. Les versions ci-dessous
+sont des copies ASCII (mise en page) ; les sources d'origine — avec accents et
+émojis de journalisation — figurent dans \texttt{k8s/}.
+
+\lstinputlisting[caption={Intégrateur Wazuh $\rightarrow$ TheHive (\texttt{custom-w2thive.py}).},label={lst:w2thive}]{annexes/custom-w2thive.py.txt}
+
+\lstinputlisting[caption={Bot d'analyse IA SOC (\texttt{ai-soc-bot.py}).},label={lst:bot}]{annexes/ai-soc-bot.py.txt}
+
+\chapter{Commandes Kubernetes de référence}
+\label{annexe:commandes}
+\begin{lstlisting}[language=bash,caption={Commandes d'exploitation courantes.}]
+# Demarrer / arreter le cluster
+minikube start -p pfe-wazuh --memory=12288 --cpus=4
+minikube stop  -p pfe-wazuh
+
+# Vue d'ensemble des pods (hors systeme)
+kubectl get pods -A | grep -v kube-system
+
+# Consommation des ressources
+kubectl top nodes
+kubectl top pods -A
+
+# Journaux du bot IA en temps reel
+kubectl logs -l app=ai-soc-bot -n soc-tools -f
+
+# Securite : politiques et comptes de service
+kubectl get networkpolicies -A
+kubectl get sa,roles,rolebindings -A
+
+# Acces aux interfaces (port-forward)
+kubectl port-forward svc/thehive   -n soc-tools 9000:9000
+kubectl port-forward svc/cortex     -n soc-tools 9001:9001
+kubectl port-forward svc/dashboard  -n wazuh     5601:443
+
+# Simulation d'attaque (demonstration)
+sudo nmap -sS -A 10.244.0.0/16
+
+# Multi-tenant
+./k8s/deploy-tenant.sh --tenant-name banque-xyz --dry-run
+\end{lstlisting}
+
+\chapter{Glossaire}
+\label{annexe:glossaire}
+\rowcolors{2}{pferow}{white}
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\textwidth}{>{\bfseries}p{2.6cm} X}
+  \rowcolor{pfeheader}
+  \textcolor{white}{Terme} & \textcolor{white}{\textbf{Définition}} \\
+  \midrule
+  SIEM      & \emph{Security Information and Event Management} : collecte et corrélation d'événements de sécurité. \\
+  SOAR      & \emph{Security Orchestration, Automation and Response} : automatisation de la réponse à incident. \\
+  IDS / IPS & \emph{Intrusion Detection / Prevention System} : détection (et blocage) des intrusions réseau. \\
+  SOC       & \emph{Security Operations Center} : centre opérationnel de sécurité. \\
+  SOC N1    & Niveau 1 — triage : tri vrai/faux positif. \\
+  SOC N2    & Niveau 2 — investigation : analyse approfondie et RCA. \\
+  RCA       & \emph{Root Cause Analysis} : analyse de la cause racine. \\
+  RBAC      & \emph{Role-Based Access Control} : contrôle d'accès par rôles. \\
+  HIDS      & \emph{Host-based IDS} : détection au niveau de l'hôte. \\
+  Zero-Trust & Modèle « ne jamais faire confiance, toujours vérifier ». \\
+  HPA       & \emph{Horizontal Pod Autoscaler} : mise à l'échelle horizontale. \\
+  LLM       & \emph{Large Language Model} : modèle de langage (ici \texttt{qwen2:1.5b}). \\
+  MITRE ATT\&CK & Référentiel de techniques d'attaque (ex. T1046, T1498). \\
+  MSSP      & \emph{Managed Security Service Provider} : fournisseur SOC externalisé. \\
+  DaemonSet & Objet K8s déployant un pod sur chaque nœud. \\
+  StatefulSet & Objet K8s pour applications à état (bases de données). \\
+\end{tabularx}

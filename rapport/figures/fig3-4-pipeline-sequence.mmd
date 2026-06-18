@@ -1,0 +1,20 @@
+sequenceDiagram
+    actor Att as Attaquant
+    participant Sur as Suricata
+    participant Wz as Wazuh Manager
+    participant Th as TheHive 4
+    participant Bot as AI SOC Bot
+    participant Ol as Ollama
+    actor Ana as Analyste SOC
+    Att->>Sur: scan / flood réseau
+    Sur->>Sur: écrit eve.json
+    Wz->>Sur: lit eve.json (localfile)
+    Wz->>Th: POST /api/alert
+    loop poll 15 s
+        Bot->>Th: POST /api/alert/_search
+    end
+    Bot->>Ol: Triage N1 (JSON strict)
+    Ol-->>Bot: verdict, urgence, MITRE
+    Bot->>Bot: N2 déterministe (playbook)
+    Bot->>Th: PATCH /api/alert (enrichi)
+    Ana->>Th: consulte l'alerte enrichie

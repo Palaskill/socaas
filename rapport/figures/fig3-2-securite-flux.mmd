@@ -1,0 +1,5 @@
+flowchart LR
+    SOC["soc-tools"] -- "TCP 55000 / 1515" --> WZ["wazuh<br/>(wazuh-manager)"]
+    WZ -- "TCP 9000" --> THV["soc-tools<br/>(thehive)"]
+    AIM["ai-module"] -- "TCP 9000 / 11434" --> SOC2["soc-tools<br/>(thehive, ollama)"]
+    NOTE["Par défaut : default-deny-ingress sur chaque namespace<br/>→ tout autre flux est bloqué"]

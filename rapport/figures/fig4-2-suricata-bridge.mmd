@@ -1,0 +1,13 @@
+flowchart LR
+    subgraph NODE["Nœud Kubernetes (hôte)"]
+      direction LR
+      subgraph PS["Pod Suricata<br/>(hostNetwork, privileged)"]
+        SUR["suricata -i eth0"]
+      end
+      HP[("hostPath<br/>/var/log/suricata/eve.json")]
+      subgraph PW["Pod Wazuh Manager"]
+        WZ["localfile<br/>(log_format json)"]
+      end
+      SUR -- "écrit" --> HP
+      HP -- "monté + lu" --> WZ
+    end

@@ -1,0 +1,11 @@
+flowchart LR
+    Internet((Internet)) -- "Nord-Sud" --> FW[/"Pare-feu périmétrique"/]
+    FW --> C
+    subgraph C["Cluster Kubernetes"]
+        direction LR
+        A["Microservice A"] <-- "Est-Ouest" --> B["Microservice B"]
+        B <-- "Est-Ouest" --> D["Microservice C"]
+        A <-- "Est-Ouest" --> D
+    end
+    classDef warn stroke:#e74c3c,stroke-width:2px;
+    class A warn;

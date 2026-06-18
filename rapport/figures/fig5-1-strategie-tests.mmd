@@ -1,0 +1,5 @@
+flowchart TB
+    C["Tests unitaires — 19 tests automatisés<br/>logique du bot : N1, anti-flood, IoCs, disjoncteur"]
+    B["Tests d'intégration — chaîne E2E<br/>Suricata → Wazuh → TheHive → IA"]
+    A["Tests de charge & résilience<br/>nmap, flood / DDoS"]
+    C --> B --> A

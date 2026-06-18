@@ -1,0 +1,227 @@
+% =====================================================================
+%  Rapport de Projet de Fin d'Études (PFE)
+%  Déploiement réparti et résilient de Wazuh en environnement
+%  Cloud-Native — SIEM/SOC augmenté par l'Intelligence Artificielle
+%  Auteur : Firas — Année universitaire 2025–2026
+% ---------------------------------------------------------------------
+%  Compilation : deux passes (références croisées)
+%     pdflatex main.tex && pdflatex main.tex
+%  (ou simplement : latexmk -pdf main.tex)
+% =====================================================================
+\documentclass[12pt,a4paper,oneside]{report}
+
+% ---------- Encodage & langue ----------
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{amssymb}   % \checkmark et symboles mathématiques
+\usepackage[english,french]{babel}
+
+% ---------- Mise en page ----------
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{setspace}
+\onehalfspacing
+\usepackage{fancyhdr}
+
+% ---------- Graphiques, tableaux, couleurs ----------
+\usepackage{graphicx}
+\graphicspath{{figures/}{figures/logos/}}
+\usepackage{float}     % placement [H] strict : figures/tableaux dans l'ordre du texte
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage[table]{xcolor}
+\usepackage{caption}
+\captionsetup{font=small,labelfont=bf}
+
+% ---------- Listings (extraits de code/config) ----------
+\usepackage{listings}
+\definecolor{lstbg}{HTML}{F5F7FA}
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  breaklines=true,
+  frame=single,
+  rulecolor=\color{gray!45},
+  backgroundcolor=\color{lstbg},
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  keepspaces=true,
+  showstringspaces=false,
+  captionpos=b,
+  xleftmargin=1.6em,
+  framexleftmargin=1.6em,
+}
+
+% ---------- Liens ----------
+\usepackage[hidelinks]{hyperref}
+\hypersetup{
+  pdftitle={Rapport PFE - SIEM Cloud-Native},
+  pdfauthor={Firas},
+  bookmarksnumbered=true
+}
+
+% ---------- Macro capture d'écran (placeholder si le fichier est absent) ----------
+\newcommand{\screenshot}[3]{%
+  \IfFileExists{figures/#1}%
+    {\includegraphics[width=#2]{figures/#1}}%
+    {\fbox{\parbox[c][3.5cm][c]{#2}{\centering\itshape #3\\[3pt]\footnotesize(capture à insérer : \texttt{figures/#1})}}}%
+}
+
+% ---------- Couleurs du document (réutilisées par les tableaux) ----------
+\definecolor{pfeheader}{HTML}{1F3B57}
+\definecolor{pferow}{HTML}{EAF0F6}
+
+% ---------- En-têtes / pieds de page ----------
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\nouppercase{\leftmark}}
+\fancyhead[R]{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+% =====================================================================
+\begin{document}
+
+% ---------------------------------------------------------------------
+%  PAGE DE GARDE
+% ---------------------------------------------------------------------
+\begin{titlepage}
+  \centering
+  \thispagestyle{empty}
+
+  % --- Bandeau supérieur : établissement (logos optionnels) ---
+  {\large République Tunisienne\\[2pt]
+   Ministère de l'Enseignement Supérieur et de la Recherche Scientifique\par}
+  \vspace{6pt}
+  {\large \textbf{Université \dots}\\[2pt]
+   \textbf{École / Institut \dots}\par}
+  \vspace{10pt}
+
+  \begin{minipage}{0.45\textwidth}\centering
+    \IfFileExists{figures/logo-universite.png}
+      {\includegraphics[height=2.2cm]{logo-universite.png}}
+      {\framebox[2.6cm][c]{\rule{0pt}{2.2cm}Logo univ.}}
+  \end{minipage}\hfill
+  \begin{minipage}{0.45\textwidth}\centering
+    \IfFileExists{figures/logo-entreprise.png}
+      {\includegraphics[height=2.2cm]{logo-entreprise.png}}
+      {\framebox[2.6cm][c]{\rule{0pt}{2.2cm}Logo entr.}}
+  \end{minipage}
+
+  \vspace{1.2cm}
+  {\large Projet de Fin d'Études\\[4pt]
+   présenté en vue de l'obtention du diplôme de\\[4pt]
+   \textbf{\dots (à compléter)}\par}
+
+  \vspace{1.0cm}
+  \rule{\textwidth}{1.2pt}\\[4mm]
+  {\Huge\bfseries Déploiement réparti et résilient de Wazuh en environnement Cloud-Native\par}
+  \vspace{4mm}
+  {\Large Intégration de Suricata, TheHive \& Cortex et d'un module d'Intelligence Artificielle pour l'automatisation du SOC\par}
+  \vspace{2mm}\rule{\textwidth}{1.2pt}
+
+  \vspace{1.4cm}
+  \begin{minipage}{0.48\textwidth}\flushleft
+    \textbf{Réalisé par :}\\[2pt]
+    Firas
+  \end{minipage}\hfill
+  \begin{minipage}{0.48\textwidth}\flushright
+    \textbf{Encadré par :}\\[2pt]
+    \dots (encadrant académique)\\
+    \dots (encadrant entreprise)
+  \end{minipage}
+
+  \vfill
+  {\large Année universitaire 2025--2026\par}
+\end{titlepage}
+
+% ---------------------------------------------------------------------
+%  PAGES LIMINAIRES (numérotation romaine)
+% ---------------------------------------------------------------------
+\pagenumbering{roman}
+
+% --- Dédicaces ---
+\chapter*{Dédicaces}
+\addcontentsline{toc}{chapter}{Dédicaces}
+\thispagestyle{empty}
+\begin{flushright}\itshape
+À ma famille,\\
+à mes enseignants,\\
+à toutes celles et ceux qui m'ont soutenu\dots
+\end{flushright}
+
+% --- Remerciements ---
+\chapter*{Remerciements}
+\addcontentsline{toc}{chapter}{Remerciements}
+Je tiens à exprimer ma profonde gratitude à \dots\ pour son encadrement, ses
+conseils et sa disponibilité tout au long de ce projet. Mes remerciements
+s'adressent également aux membres du jury qui ont accepté d'évaluer ce travail,
+ainsi qu'à toutes les personnes ayant contribué, de près ou de loin, à sa
+réalisation.
+
+% --- Résumé / Abstract ---
+\chapter*{Résumé}
+\addcontentsline{toc}{chapter}{Résumé}
+Ce projet de fin d'études porte sur la conception et le déploiement d'une
+plateforme SIEM/SOC \emph{cloud-native}, distribuée et résiliente, sur un
+cluster Kubernetes. La solution intègre Wazuh (SIEM), Suricata (IDS réseau),
+TheHive et Cortex (SOAR), ainsi qu'un module d'intelligence artificielle
+automatisant le triage (N1) et l'investigation (N2) des alertes. L'accent est
+mis sur la résilience (auto-réparation, mise à l'échelle automatique), la
+sécurité interne (RBAC, NetworkPolicies, Zero-Trust), l'isolation multi-tenant
+et la robustesse de la chaîne d'analyse face aux surcharges (DDoS).\par
+\vspace{4pt}
+\noindent\textbf{Mots-clés :} SIEM, Cloud-Native, Kubernetes, SOC, IDS, SOAR,
+Intelligence Artificielle, Wazuh, Suricata, TheHive.
+
+\vspace{1.2em}
+\begin{otherlanguage}{english}
+\noindent\textbf{Abstract.} This graduation project covers the design and
+deployment of a cloud-native, distributed and resilient SIEM/SOC platform on a
+Kubernetes cluster. It integrates Wazuh (SIEM), Suricata (network IDS), TheHive
+and Cortex (SOAR), together with an artificial-intelligence module automating
+alert triage (L1) and investigation (L2). The work focuses on resilience
+(self-healing, auto-scaling), internal security (RBAC, NetworkPolicies,
+Zero-Trust), multi-tenant isolation and the robustness of the analysis pipeline
+under overload (DDoS).\par
+\vspace{4pt}
+\noindent\textbf{Keywords:} SIEM, Cloud-Native, Kubernetes, SOC, IDS, SOAR,
+Artificial Intelligence, Wazuh, Suricata, TheHive.
+\end{otherlanguage}
+
+% --- Tables ---
+\tableofcontents
+\listoffigures
+\addcontentsline{toc}{chapter}{Table des figures}
+\listoftables
+\addcontentsline{toc}{chapter}{Liste des tableaux}
+
+% ---------------------------------------------------------------------
+%  CORPS DU RAPPORT (numérotation arabe)
+% ---------------------------------------------------------------------
+\cleardoublepage
+\pagenumbering{arabic}
+
+\input{chapitre1_introduction.tex}
+\input{chapitre2_etat_de_l_art.tex}
+\input{chapitre3_conception.tex}
+\input{chapitre4_realisation.tex}
+\input{chapitre5_tests.tex}
+\input{chapitre6_discussion.tex}
+
+\input{conclusion.tex}
+
+% --- Annexes (commence par \appendix) ---
+\input{annexes.tex}
+
+% --- Bibliographie / Webographie ---
+\input{bibliographie.tex}
+
+% ---------------------------------------------------------------------
+%  CONCLUSION & BIBLIOGRAPHIE (à compléter)
+% ---------------------------------------------------------------------
+% \chapter*{Conclusion générale et perspectives}
+% \addcontentsline{toc}{chapter}{Conclusion générale}
+%
+% \bibliographystyle{plain}
+% \bibliography{references}
+
+\end{document}

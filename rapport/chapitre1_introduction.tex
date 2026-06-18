@@ -1,0 +1,205 @@
+% =====================================================================
+%  Chapitre 1 — Introduction Générale
+%  PFE : Déploiement réparti et résilient de Wazuh en environnement
+%        Cloud-Native (SIEM/SOC augmenté par l'IA)
+% ---------------------------------------------------------------------
+%  Préambule requis dans le main.tex :
+%   \usepackage[french]{babel}
+%   \usepackage{graphicx}
+%   \usepackage{booktabs}
+%   \usepackage{tabularx}
+%   \usepackage[table]{xcolor}
+%   \usepackage{hyperref}
+%   \usepackage{caption}
+%  Les couleurs ci-dessous sont définies localement (auto-suffisant).
+% =====================================================================
+
+\definecolor{pfeheader}{HTML}{1F3B57}
+\definecolor{pferow}{HTML}{EAF0F6}
+
+\chapter{Introduction Générale}
+\label{chap:introduction}
+
+L'essor du \emph{cloud computing} et de la conteneurisation a profondément
+transformé la manière dont les systèmes d'information sont conçus, déployés et
+exploités. Cette mutation, si elle apporte agilité et élasticité, élargit
+considérablement la surface d'attaque et impose de repenser les outils de
+supervision de la sécurité. Ce chapitre présente le contexte du projet, la
+problématique qu'il adresse, ses objectifs et la méthodologie de travail
+retenue.
+
+\section{Contexte : la cybersécurité en environnement Cloud-Native}
+\label{sec:contexte}
+
+La transformation numérique des organisations s'est accompagnée d'une migration
+massive vers le \emph{cloud} et d'une adoption généralisée de l'architecture
+\emph{microservices}. Dans ce paradigme dit \og Cloud-Native\fg{}, les
+applications ne sont plus des blocs monolithiques installés sur des serveurs
+physiques, mais des ensembles de conteneurs légers, éphémères et orchestrés
+dynamiquement, le plus souvent par \textbf{Kubernetes}, devenu le standard de
+facto de l'orchestration\footnote{Cloud Native Computing Foundation (CNCF),
+\emph{Annual Survey} : Kubernetes est utilisé en production par la grande
+majorité des organisations ayant adopté les conteneurs.}.
+
+Cette architecture introduit des propriétés nouvelles qui bousculent les
+modèles de sécurité traditionnels :
+
+\begin{itemize}
+  \item \textbf{Workloads éphémères} : un conteneur peut naître et disparaître
+        en quelques secondes, rendant caduque la surveillance fondée sur des
+        adresses IP statiques ou des hôtes pérennes.
+  \item \textbf{Trafic est-ouest} : la communication entre microservices
+        (à l'intérieur du cluster) devient prépondérante, alors que les
+        défenses périmétriques classiques se concentrent sur le trafic
+        nord-sud.
+  \item \textbf{Surface d'attaque élargie} : images de conteneurs vulnérables,
+        erreurs de configuration, secrets exposés, chaîne
+        d'approvisionnement logicielle (\emph{supply chain}) et plan de
+        contrôle Kubernetes lui-même deviennent autant de vecteurs.
+  \item \textbf{Dynamisme et densité} : la densité d'événements de sécurité
+        à corréler croît avec le nombre de microservices.
+\end{itemize}
+
+Le coût des incidents reste par ailleurs élevé : le rapport annuel d'IBM
+estime le coût moyen mondial d'une violation de données à plusieurs millions de
+dollars\footnote{IBM Security, \emph{Cost of a Data Breach Report}.}. Dans ce
+contexte, la fonction de \emph{Security Operations Center} (SOC) — chargée de
+détecter, analyser et répondre aux incidents — doit s'appuyer sur des outils
+capables de suivre l'élasticité et le dynamisme du Cloud-Native. La
+figure~\ref{fig:cloud-native-surface} illustre l'élargissement de la surface
+d'attaque dans un tel environnement.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.92\textwidth]{figures/fig1-1-cloud-native-surface}
+  \caption{Surface d'attaque d'un environnement Cloud-Native (du périmètre
+           classique au trafic est-ouest entre microservices).}
+  \label{fig:cloud-native-surface}
+\end{figure}
+
+\section{Problématique : pourquoi un SIEM distribué ?}
+\label{sec:problematique}
+
+Le \emph{Security Information and Event Management} (SIEM) est la pierre
+angulaire d'un SOC : il centralise les journaux (\emph{logs}), corrèle les
+événements et lève des alertes. Or, les SIEM historiques ont été conçus selon
+un modèle \textbf{monolithique} et centralisé, qui s'accorde mal avec les
+exigences du Cloud-Native :
+
+\begin{itemize}
+  \item \textbf{Mise à l'échelle verticale} : pour absorber davantage de logs,
+        il faut grossir le serveur (plus de RAM, de CPU), ce qui se heurte
+        vite à un plafond matériel.
+  \item \textbf{Point de défaillance unique} (\emph{SPOF}) : une instance
+        unique compromet la disponibilité de toute la supervision.
+  \item \textbf{Coût et licence} : les solutions propriétaires facturées au
+        volume de données ingérées deviennent rapidement onéreuses.
+  \item \textbf{Faible élasticité et multi-tenant limité} : difficile d'isoler
+        proprement plusieurs clients ou entités sur une même plateforme.
+\end{itemize}
+
+À ces limites structurelles s'ajoute un problème opérationnel bien documenté :
+la \textbf{fatigue d'alerte}. Un SOC reçoit un volume considérable d'alertes,
+dont une large part de faux positifs ; les analystes de niveau~1 (N1) s'épuisent
+à trier manuellement, au risque de manquer les véritables menaces.
+
+La problématique de ce projet se formule donc en deux volets complémentaires :
+
+\begin{enumerate}
+  \item \textbf{Volet infrastructure} : comment déployer un SIEM de façon
+        \emph{distribuée, résiliente et élastique} sur Kubernetes, tout en
+        garantissant l'isolation (multi-tenant) et la sécurité interne
+        (Zero-Trust) ?
+  \item \textbf{Volet automatisation} : comment \emph{augmenter} ce SIEM par
+        une couche d'intelligence artificielle capable d'automatiser le triage
+        (N1) et l'investigation (N2), afin de soulager l'analyste humain — et
+        ce \emph{sans} que la chaîne d'analyse ne devienne elle-même un point
+        de fragilité (cf. résilience face aux floods/DDoS) ?
+\end{enumerate}
+
+Le tout doit être réalisé sous une \textbf{contrainte matérielle forte} (un
+poste de laboratoire à 16~Go de RAM), ce qui impose des choix d'optimisation
+et de dimensionnement à chaque composant.
+
+\section{Objectifs du PFE}
+\label{sec:objectifs}
+
+\paragraph{Objectif général.}
+Concevoir, déployer et valider une plateforme SIEM/SOC \textbf{cloud-native,
+distribuée et résiliente}, intégrant la détection réseau, la gestion
+d'incidents et un module d'analyse automatisée par intelligence artificielle.
+
+\paragraph{Objectifs spécifiques.}
+\begin{itemize}
+  \item Déployer \textbf{Wazuh} (Manager, Indexer, Dashboard) de manière
+        distribuée sur un cluster \textbf{Kubernetes} (Minikube).
+  \item Assurer la \textbf{résilience} : auto-réparation (\emph{probes},
+        auto-healing) et mise à l'échelle automatique (\emph{HPA}).
+  \item Intégrer un \textbf{IDS réseau} (Suricata) en \emph{DaemonSet} et
+        relier ses détections au SIEM.
+  \item Mettre en place une chaîne \textbf{SOAR} avec \textbf{TheHive} et
+        \textbf{Cortex} (gestion de cas et \emph{threat intelligence}).
+  \item Développer un \textbf{module IA SOC} de triage N1 (LLM local) et
+        d'investigation N2 (RCA déterministe).
+  \item Garantir la \textbf{sécurité de la plateforme} : RBAC et
+        NetworkPolicies selon le principe Zero-Trust.
+  \item Industrialiser le déploiement \textbf{multi-tenant} via un script
+        automatisé (modèle MSSP).
+  \item Démontrer la \textbf{robustesse} de la chaîne d'analyse face à une
+        surcharge d'alertes (scénario flood/DDoS).
+\end{itemize}
+
+\section{Méthodologie : approche Agile / Scrum}
+\label{sec:methodologie}
+
+Compte tenu du caractère exploratoire du projet et de la nécessité de livrer
+des incréments fonctionnels validables, une méthodologie \textbf{Agile} de type
+\textbf{Scrum} a été adoptée. Le travail est découpé en \emph{sprints}, chacun
+produisant un livrable testable et documenté. Les rôles Scrum ont été adaptés
+au cadre académique : l'encadrant joue le rôle de \emph{Product Owner}
+(priorisation du \emph{backlog}), l'étudiant celui de l'équipe de
+développement, et les points de revue ponctuent la fin de chaque sprint. La
+figure~\ref{fig:scrum} schématise ce cycle itératif.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.82\textwidth]{figures/fig1-2-scrum}
+  \caption{Cycle itératif Scrum appliqué au PFE (backlog $\rightarrow$ sprint
+           $\rightarrow$ incrément $\rightarrow$ revue).}
+  \label{fig:scrum}
+\end{figure}
+
+Le projet a été structuré en neuf sprints, du cadrage initial à l'intégration
+finale. Le tableau~\ref{tab:sprints} en présente la planification.
+
+\begin{table}[H]
+  \centering
+  \caption{Planification des sprints du projet.}
+  \label{tab:sprints}
+  \rowcolors{2}{pferow}{white}
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabularx}{\textwidth}{>{\bfseries}c >{\raggedright\arraybackslash}p{3.2cm} X}
+    \rowcolor{pfeheader}
+    \textcolor{white}{Sprint} & \textcolor{white}{\textbf{Intitulé}} &
+    \textcolor{white}{\textbf{Objectif principal}} \\
+    \midrule
+    0 & Cadrage \& environnement & Définir l'architecture cible et préparer le poste (Minikube, contraintes RAM). \\
+    1 & Infrastructure K8s & Namespaces, RBAC et NetworkPolicies (Zero-Trust). \\
+    2 & Déploiement Wazuh & Manager, Indexer et Dashboard en mode \emph{low-resource}. \\
+    3 & Résilience & \emph{Probes} (auto-healing) et \emph{HPA} (auto-scaling). \\
+    4 & IDS Suricata & DaemonSet Suricata et pont \texttt{eve.json} vers Wazuh. \\
+    5 & SOAR & TheHive \& Cortex (gestion de cas, \emph{threat intelligence}). \\
+    6 & Module IA SOC & Triage N1 (LLM) et investigation N2 (RCA déterministe). \\
+    7 & Multi-tenant & Script de déploiement d'instances dédiées (MSSP). \\
+    8 & Intégration finale & Tests de bout en bout, résilience DDoS, rapport. \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\paragraph{Plan du rapport.}
+La suite de ce mémoire s'organise comme suit. Le
+chapitre~\ref{chap:etat-art} dresse l'état de l'art des technologies
+mobilisées (SIEM, Kubernetes, IDS/IPS, SOAR et IA appliquée au SOC). Les
+chapitres suivants détaillent l'analyse des besoins, la conception
+(architecture et modélisation UML) puis la réalisation et la validation de la
+plateforme.

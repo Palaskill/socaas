@@ -1,0 +1,307 @@
+% =====================================================================
+%  Chapitre 4 — Réalisation
+%  PFE : SIEM Cloud-Native augmenté par l'IA
+% ---------------------------------------------------------------------
+%  Préambule requis (cf. main.tex) : babel(french), graphicx, booktabs,
+%  tabularx, xcolor[table], hyperref, caption, listings
+% =====================================================================
+
+\definecolor{pfeheader}{HTML}{1F3B57}
+\definecolor{pferow}{HTML}{EAF0F6}
+
+\chapter{Réalisation}
+\label{chap:realisation}
+
+Ce chapitre décrit la mise en œuvre effective de la plateforme, organisée selon
+les sprints du projet. Pour chaque sprint sont présentés l'objectif, les
+éléments techniques clés et, le cas échéant, des extraits de configuration et
+des résultats. L'environnement de travail s'appuie sur un poste Ubuntu~22.04
+(processeur 8~cœurs, 16~Go de RAM, SSD) et la chaîne d'outils Docker, Minikube,
+\texttt{kubectl}, Helm et Ollama.
+
+\section{Sprint 0 : cadrage et environnement}
+\label{sec:sprint0}
+
+Le premier sprint fixe l'architecture cible et prépare le cluster. La contrainte
+dimensionnante est la \textbf{mémoire} : le poste dispose de 16~Go, dont 12~Go
+sont alloués au cluster Minikube, le reste étant laissé au système hôte.
+
+\begin{lstlisting}[caption={Démarrage du cluster Minikube.},label={lst:minikube}]
+minikube start -p pfe-wazuh --memory=12288 --cpus=4 --driver=docker
+minikube addons enable metrics-server -p pfe-wazuh
+\end{lstlisting}
+
+Chaque composant a été calibré pour ne pas dépasser l'enveloppe globale. Le
+tableau~\ref{tab:ressources} récapitule l'allocation mémoire, dont la
+répartition est visualisée en figure~\ref{fig:ram} (somme des limites
+$\approx$~11,5~Go, sous le plafond de 12~Go).
+
+\begin{table}[H]
+  \centering
+  \caption{Allocation mémoire des composants (limites Kubernetes).}
+  \label{tab:ressources}
+  \rowcolors{2}{pferow}{white}
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabularx}{\textwidth}{>{\bfseries}X >{\raggedright\arraybackslash}p{2.6cm} >{\raggedright\arraybackslash}p{2.4cm} >{\raggedright\arraybackslash}p{3.2cm}}
+    \rowcolor{pfeheader}
+    \textcolor{white}{Composant} & \textcolor{white}{\textbf{Namespace}} &
+    \textcolor{white}{\textbf{RAM (limite)}} & \textcolor{white}{\textbf{Type K8s}} \\
+    \midrule
+    Wazuh Indexer        & wazuh     & 3 Gi    & StatefulSet \\
+    Ollama (qwen2:1.5b)  & soc-tools & 2,2 Gi  & Deployment \\
+    Cassandra            & soc-tools & 1,5 Gi  & StatefulSet \\
+    TheHive 4            & soc-tools & 1,28 Gi & Deployment \\
+    cortex-elasticsearch & soc-tools & 1,28 Gi & Deployment \\
+    Wazuh Manager        & wazuh     & 1 Gi    & StatefulSet \\
+    Wazuh Dashboard      & wazuh     & 512 Mi  & Deployment \\
+    Cortex               & soc-tools & 512 Mi  & Deployment \\
+    Suricata             & wazuh     & 256 Mi  & DaemonSet \\
+    AI SOC Bot           & soc-tools & 128 Mi  & Deployment \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.8\textwidth]{figures/fig4-1-repartition-ram}
+  \caption{Répartition du budget mémoire entre les composants.}
+  \label{fig:ram}
+\end{figure}
+
+\section{Sprint 1 : infrastructure Kubernetes}
+\label{sec:sprint1}
+
+Trois namespaces sont créés (\texttt{wazuh}, \texttt{soc-tools},
+\texttt{ai-module}), puis sécurisés par RBAC et NetworkPolicies (cf.
+section~\ref{sec:securite}). La posture réseau est \emph{default-deny} :
+
+\begin{lstlisting}[caption={Politique de blocage par défaut (Zero-Trust).},label={lst:deny}]
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: wazuh
+spec:
+  podSelector: {}      # s'applique a tous les pods du namespace
+  policyTypes:
+    - Ingress
+\end{lstlisting}
+
+Les autorisations sont ensuite ajoutées au cas par cas (trafic interne, puis
+flux inter-namespaces ciblés par port). Au total : 3~ServiceAccounts,
+3~Roles, 3~RoleBindings et 9~NetworkPolicies.
+
+\section{Sprint 2 : déploiement de Wazuh}
+\label{sec:sprint2}
+
+Wazuh est déployé à partir du dépôt officiel \texttt{wazuh-kubernetes} (v4.9.0),
+appliqué via \emph{Kustomize}. Pour tenir dans l'enveloppe mémoire, le
+déploiement par défaut a été \emph{patché} en mode \og low-resource\fg{} :
+
+\begin{itemize}
+  \item désactivation de la haute disponibilité (un seul Manager, un seul
+        Indexer au lieu de trois) ;
+  \item bridage de la JVM de l'Indexer (\texttt{OPENSEARCH\_JAVA\_OPTS=
+        "-Xms2g -Xmx2g"}) ;
+  \item réduction des limites Kubernetes (Indexer 3~Gi, Manager 1~Gi) ;
+  \item génération préalable des certificats TLS internes.
+\end{itemize}
+
+\begin{lstlisting}[language=bash,caption={Déploiement de la pile Wazuh.},label={lst:wazuh}]
+cd wazuh-kubernetes/wazuh/certs/indexer_cluster && ./generate_certs.sh
+cd ../../.. && kubectl apply -k wazuh/
+kubectl get pods -n wazuh -w
+\end{lstlisting}
+
+\section{Sprint 3 : résilience (auto-healing et auto-scaling)}
+\label{sec:sprint3}
+
+Deux mécanismes assurent la disponibilité du Manager. D'une part, des
+\textbf{sondes} (\emph{probes}) déclenchent l'auto-réparation
+(tableau~\ref{tab:sondes}). D'autre part, un \textbf{Horizontal Pod Autoscaler}
+(HPA) multiplie les répliques sous charge CPU.
+
+\begin{table}[H]
+  \centering
+  \caption{Sondes de résilience du Wazuh Manager.}
+  \label{tab:sondes}
+  \rowcolors{2}{pferow}{white}
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabularx}{\textwidth}{>{\bfseries}p{3.2cm} >{\raggedright\arraybackslash}p{3cm} X}
+    \rowcolor{pfeheader}
+    \textcolor{white}{Sonde} & \textcolor{white}{\textbf{Cible}} &
+    \textcolor{white}{\textbf{Effet}} \\
+    \midrule
+    Liveness  & TCP port 1515 & Si le port d'enregistrement ne répond plus, K8s tue et recrée le pod. \\
+    Readiness & TCP port 55000 & Tant que l'API n'est pas prête, aucun trafic n'est routé vers le pod. \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{lstlisting}[caption={HorizontalPodAutoscaler du Wazuh Manager.},label={lst:hpa}]
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: wazuh-manager-hpa
+  namespace: wazuh
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: StatefulSet
+    name: wazuh-manager-master
+  minReplicas: 1
+  maxReplicas: 2
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 80
+\end{lstlisting}
+
+Le maximum est volontairement limité à deux répliques pour ne pas saturer le
+cluster local. La mise à l'échelle s'appuie sur le \texttt{metrics-server}
+activé au Sprint~0.
+
+\section{Sprint 4 : intégration de Suricata (IDS)}
+\label{sec:sprint4}
+
+Suricata est déployé en \textbf{DaemonSet} avec \texttt{hostNetwork: true} et le
+mode privilégié, afin d'observer la carte réseau de l'hôte. La communication
+inter-pods se fait via un \textbf{volume \texttt{hostPath} partagé} : Suricata
+écrit \texttt{eve.json} sur le disque de l'hôte, que le Wazuh Manager monte et
+lit en continu (figure~\ref{fig:suricata-bridge}).
+
+\begin{lstlisting}[caption={Extrait du DaemonSet Suricata (mode hôte).},label={lst:suricata}]
+spec:
+  hostNetwork: true
+  containers:
+    - name: suricata
+      image: jasonish/suricata:latest
+      securityContext:
+        privileged: true
+      volumeMounts:
+        - name: log-dir
+          mountPath: /var/log/suricata
+  volumes:
+    - name: log-dir
+      hostPath:
+        path: /var/log/suricata
+        type: DirectoryOrCreate
+\end{lstlisting}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.9\textwidth]{figures/fig4-2-suricata-bridge}
+  \caption{Pont de logs Suricata $\rightarrow$ Wazuh via un volume
+           \texttt{hostPath} partagé.}
+  \label{fig:suricata-bridge}
+\end{figure}
+
+Côté Wazuh, une directive \texttt{localfile} ingère le flux JSON, déclenchant la
+génération d'alertes dès le niveau~3.
+
+\section{Sprint 5 : TheHive \& Cortex (SOAR + Threat Intelligence)}
+\label{sec:sprint5}
+
+La couche SOAR associe TheHive~4 (gestion de cas), Cassandra (backend graphe) et
+Cortex (analyse), partageant l'instance \texttt{cortex-elasticsearch}. Le pont
+entre Wazuh et TheHive est assuré par le script \texttt{custom-w2thive.py},
+injecté dans le Manager et déclaré comme intégration :
+
+\begin{lstlisting}[caption={Bloc d'intégration Wazuh vers TheHive (ossec.conf).},label={lst:integration}]
+<integration>
+  <name>custom-w2thive</name>
+  <hook_url>http://thehive.soc-tools.svc.cluster.local:9000</hook_url>
+  <api_key>CLE_API_DU_BOT</api_key>
+  <level>3</level>
+  <alert_format>json</alert_format>
+</integration>
+\end{lstlisting}
+
+Cortex est configuré (organisation SOC, utilisateurs, \emph{analyzers}) puis
+relié à TheHive~4 par configuration déclarative (\texttt{application.conf}). Des
+\emph{analyzers} sans clé (MaxMind GeoIP, ThreatScore, Abuse Finder) enrichissent
+les observables (IP, domaines). Ce sprint a également acté la migration de
+TheHive~5 vers TheHive~4 pour des raisons de licence
+(section~\ref{sec:choix-techno}).
+
+\section{Sprint 6 : module IA SOC (N1/N2, RCA, LLM)}
+\label{sec:sprint6}
+
+Le module d'intelligence artificielle est un bot Python conteneurisé qui
+implémente le pipeline de triage et d'investigation. Le \textbf{triage~N1} est
+confié au LLM \texttt{qwen2:1.5b} via Ollama (sortie JSON stricte, validation de
+schéma, \emph{retry} puis repli heuristique). L'\textbf{investigation~N2} est
+produite de façon \emph{déterministe} par un catalogue de playbooks indexés par
+type d'attaque.
+
+Plusieurs mécanismes renforcent la qualité et la robustesse :
+\emph{knowledge base} Suricata (contexte et mapping MITRE), \emph{floor} de
+sévérité déterministe, déduplication, extraction d'observables, et surtout une
+\textbf{protection anti-flood/DDoS} (déduplication par signature
+IP-agnostique, mode heuristique sous charge, budget LLM borné et disjoncteur).
+La logique de décision complète est donnée en figure~\ref{fig:bot-activite}.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.78\textwidth]{figures/fig4-3-bot-activite}
+  \caption{Diagramme d'activité du bot IA : triage, anti-flood et
+           investigation.}
+  \label{fig:bot-activite}
+\end{figure}
+
+\begin{lstlisting}[language=bash,caption={Variables d'environnement clés du bot (Deployment).},label={lst:botenv}]
+OLLAMA_MODEL=qwen2:1.5b      # modele de triage N1
+POLL_INTERVAL=15            # intervalle de scrutation (s)
+DEDUP_WINDOW_SEC=300        # fenetre de deduplication
+FLOOD_THRESHOLD=30         # debit declenchant le mode anti-flood
+MAX_LLM_PER_CYCLE=5        # budget d'appels LLM par cycle
+\end{lstlisting}
+
+\section{Sprint 7 : script de déploiement dédié (multi-tenant)}
+\label{sec:sprint7}
+
+Le sprint final industrialise le modèle \emph{Dedicated Instance}. Le script
+\texttt{deploy-tenant.sh} génère et applique, en une commande,
+l'ensemble des ressources d'un client isolé : namespace, RBAC, NetworkPolicies,
+pile Wazuh complète, Suricata, TheHive/Cortex, Ollama et bot IA, plus un HPA —
+soit 26~ressources Kubernetes. Le tableau~\ref{tab:tenant-params} liste ses
+principaux paramètres.
+
+\begin{lstlisting}[language=bash,caption={Exemples d'utilisation du script multi-tenant.},label={lst:tenant}]
+./k8s/deploy-tenant.sh --tenant-name banque-xyz
+./k8s/deploy-tenant.sh --tenant-name hopital-abc --thehive-ram 2Gi
+./k8s/deploy-tenant.sh --tenant-name demo --dry-run
+./k8s/deploy-tenant.sh --tenant-name banque-xyz --delete
+\end{lstlisting}
+
+\begin{table}[H]
+  \centering
+  \caption{Principaux paramètres du script \texttt{deploy-tenant.sh}.}
+  \label{tab:tenant-params}
+  \rowcolors{2}{pferow}{white}
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabularx}{\textwidth}{>{\bfseries\ttfamily}p{3.2cm} >{\raggedright\arraybackslash}p{2.4cm} X}
+    \rowcolor{pfeheader}
+    \textcolor{white}{Paramètre} & \textcolor{white}{\textbf{Défaut}} &
+    \textcolor{white}{\textbf{Description}} \\
+    \midrule
+    -{}-tenant-name   & (obligatoire) & Nom du client (normalisé). \\
+    -{}-wazuh-ram     & 1024Mi & RAM du Wazuh Manager. \\
+    -{}-indexer-ram   & 2Gi    & RAM du Wazuh Indexer. \\
+    -{}-thehive-ram   & 1024Mi & RAM de TheHive. \\
+    -{}-ollama-model  & (configurable) & Modèle IA du tenant. \\
+    -{}-no-bot        & (désactivé) & Déploie sans le bot IA. \\
+    -{}-dry-run       & (désactivé) & Génère sans appliquer. \\
+    -{}-delete        & (désactivé) & Supprime le tenant. \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\paragraph{Conclusion.}
+La réalisation a permis de déployer une plateforme SIEM/SOC complète, résiliente
+et sécurisée, conforme à l'architecture conçue. Le chapitre suivant en présente
+les tests et la validation, y compris le scénario de bout en bout et l'épreuve
+de résilience face à un flood.

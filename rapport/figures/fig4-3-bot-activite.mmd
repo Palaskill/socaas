@@ -1,0 +1,17 @@
+flowchart TB
+    START(["Nouvelle alerte"]) --> D1{"Déjà enrichie ?"}
+    D1 -- oui --> END1(["Ignorer"])
+    D1 -- non --> D2{"Duplicat exact<br/>(titre + IP) ?"}
+    D2 -- oui --> END2(["Ignorer"])
+    D2 -- non --> D3{"Signature en flood<br/>(IP-agnostique) ?"}
+    D3 -- oui --> COL(["Collapse flood"])
+    D3 -- non --> RATE{"Débit &gt; seuil<br/>OU budget LLM épuisé<br/>OU breaker ouvert ?"}
+    RATE -- oui --> HEU["Triage N1 heuristique"]
+    RATE -- non --> LLM["Triage N1 par LLM"]
+    HEU --> FLOOR["Floor de sévérité"]
+    LLM --> FLOOR
+    FLOOR --> VP{"VRAI_POSITIF ?"}
+    VP -- oui --> N2["N2 playbook déterministe"]
+    VP -- non --> PATCH["PATCH TheHive"]
+    N2 --> PATCH
+    PATCH --> ENDF(["Fin"])

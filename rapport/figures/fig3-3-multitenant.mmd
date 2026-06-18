@@ -1,0 +1,12 @@
+flowchart TB
+    subgraph SHARED["Modèle 1 — Shared Platform"]
+      direction TB
+      C1["Client A"] --> P["Plateforme partagée<br/>(wazuh + soc-tools)"]
+      C2["Client B"] --> P
+      P --> ISO["Isolation par<br/>groupes d'agents"]
+    end
+    subgraph DEDIC["Modèle 2 — Dedicated Instance"]
+      direction TB
+      CA["Client A"] --> NA["namespace tenant-A<br/>(pile complète)"]
+      CB["Client B"] --> NB["namespace tenant-B<br/>(pile complète)"]
+    end

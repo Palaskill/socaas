@@ -1,0 +1,673 @@
+#!/usr/bin/env python3
+"""
+AI SOC Bot v3 -- Triage N1 + Investigation N2 avec sortie JSON stricte
+=====================================================================
+Ameliorations vs v2 :
+  - Ollama format=json (sortie strictement valide ; retry sur parse fail)
+  - Schemas N1/N2 valides ; champs obligatoires controles
+  - Lookup table : signatures Suricata -> contexte enrichi + mapping MITRE
+  - Deduplication : alertes identiques < DEDUP_WINDOW_SEC ignorees
+  - Floor de severite deterministe : si rule.level >= 7, urgence >= HAUTE
+  - Extraction d'observables (IPs, hashes, domaines) injectee dans TheHive
+  - Fallback heuristique si le LLM echoue (jamais de sortie pourrie dans TheHive)
+
+Pipeline : Alerte TheHive -> KB Suricata -> Prompt -> LLM(JSON) -> validation
+           -> floor de severite -> N2 si vrai positif -> IOCs -> PATCH TheHive
+"""
+import time, json, re, hashlib, urllib.request, urllib.error, os, sys
+from collections import deque
+
+# ===== Configuration (env-driven) =====
+THEHIVE_URL       = os.environ.get('THEHIVE_URL', 'http://thehive:9000')
+THEHIVE_API_KEY   = os.environ.get('THEHIVE_API_KEY', '')
+OLLAMA_URL        = os.environ.get('OLLAMA_URL', 'http://ollama:11434/api/generate')
+OLLAMA_MODEL      = os.environ.get('OLLAMA_MODEL', 'qwen2:1.5b')
+POLL_INTERVAL     = int(os.environ.get('POLL_INTERVAL', '15'))
+DEDUP_WINDOW_SEC  = int(os.environ.get('DEDUP_WINDOW_SEC', '300'))
+
+# Protection anti-flood / DDoS (cf. " Resilience face au DDoS " dans le rapport)
+FLOOD_WINDOW_SEC    = int(os.environ.get('FLOOD_WINDOW_SEC', '60'))
+FLOOD_THRESHOLD     = int(os.environ.get('FLOOD_THRESHOLD', '30'))
+MAX_LLM_PER_CYCLE   = int(os.environ.get('MAX_LLM_PER_CYCLE', '5'))
+SIG_FLOOD_THRESHOLD = int(os.environ.get('SIG_FLOOD_THRESHOLD', '15'))
+CB_FAIL_THRESHOLD   = int(os.environ.get('CB_FAIL_THRESHOLD', '3'))
+CB_COOLDOWN_SEC     = int(os.environ.get('CB_COOLDOWN_SEC', '120'))
+PROCESSED_CAP       = int(os.environ.get('PROCESSED_CAP', '5000'))
+
+processed_alerts = set()
+dedup_cache = {}              # key -> (timestamp_first_seen, count)
+arrival_times = deque()       # timestamps des alertes nouvelles (fenetre glissante)
+sig_counter = {}              # signature IP-agnostique -> (first_ts, count)
+_cb = {"fails": 0, "open_until": 0.0}   # etat du disjoncteur Ollama
+
+# ===== Knowledge base Suricata =====
+# Couvre les signatures rencontrees en demo Nmap + quelques classiques.
+# Chaque entree : (regex, contexte FR, type_attaque, MITRE technique, urgence_min).
+SURICATA_KB = [
+    (r'STREAM excessive retransmissions',
+     "Trafic TCP avec retransmissions excessives -- typique d'un scan agressif ou d'une congestion reseau.",
+     "Scan_reseau", "T1046", "BASSE"),
+    (r'STREAM Packet with invalid ack',
+     "Paquet TCP avec ACK invalide -- signature classique de scan furtif (Nmap -sS, -sA).",
+     "Scan_reseau", "T1046", "MOYENNE"),
+    (r'STREAM ESTABLISHED invalid ack',
+     "ACK invalide sur connexion etablie -- peut signaler un scan ou une tentative d'evasion IDS.",
+     "Scan_reseau", "T1046", "MOYENNE"),
+    (r'TLS invalid SSLv2 header',
+     "En-tete SSLv2 invalide -- Nmap version-probe testant des protocoles obsoletes.",
+     "Reconnaissance", "T1592", "BASSE"),
+    (r'TLS invalid record',
+     "Record TLS malforme -- souvent un scan de version ou tentative d'exploit TLS.",
+     "Reconnaissance", "T1592", "BASSE"),
+    (r'Applayer Detect protocol only one direction',
+     "Protocole applicatif detecte dans un seul sens -- caracteristique d'une connexion incomplete (scan).",
+     "Scan_reseau", "T1046", "BASSE"),
+    (r'ET INFO SSH-2\.0',
+     "Banniere SSH observee -- phase de reconnaissance ou prise d'empreinte.",
+     "Reconnaissance", "T1592", "BASSE"),
+    (r'rootcheck',
+     "Anomalie systeme detectee par Wazuh rootcheck -- possible compromission hote.",
+     "Persistance", "T1543", "HAUTE"),
+    (r'EternalBlue|MS17-010',
+     "Tentative d'exploitation EternalBlue (CVE-2017-0144) -- exploit critique sur SMB.",
+     "Exploitation", "T1210", "CRITIQUE"),
+    (r'brute|auth.*fail|authentication failure',
+     "Tentatives d'authentification multiples -- possible brute force.",
+     "Brute_force", "T1110", "HAUTE"),
+    (r'malware|trojan|backdoor',
+     "Signature de logiciel malveillant connu.",
+     "Malware", "T1059", "CRITIQUE"),
+]
+
+def lookup_suricata(text):
+    """Retourne le 1er match KB sous forme de dict, ou None."""
+    for rx, ctx, ta, mitre, urg in SURICATA_KB:
+        if re.search(rx, text or "", re.IGNORECASE):
+            return {"context": ctx, "type_attaque": ta, "mitre": mitre, "urgence_min": urg}
+    return None
+
+# ===== Prompts JSON-structures =====
+# qwen2:0.5b suit raisonnablement les formats avec un exemple en few-shot.
+PROMPT_N1 = """Tu es un analyste SOC niveau 1 (Triage). Analyse l'alerte ci-dessous et retourne UNIQUEMENT un JSON valide, rien d'autre.
+
+ALERTE :
+- Titre : {title}
+- Description : {description}
+- Severite Wazuh : {severity}
+- Contexte signature (knowledge base interne) : {context}
+
+Schema JSON STRICT a respecter :
+{{
+  "verdict": "VRAI_POSITIF" ou "FAUX_POSITIF",
+  "urgence": "CRITIQUE" ou "HAUTE" ou "MOYENNE" ou "BASSE",
+  "type_attaque": "Scan_reseau" / "Exploitation" / "Brute_force" / "Reconnaissance" / "DDoS" / "Malware" / "Anomalie" / "Faux_positif_connu",
+  "mitre_technique": "ID MITRE ATT&CK sous la forme Txxxx (ex: T1046, T1110)",
+  "justification": "2 a 3 phrases en francais expliquant ton verdict"
+}}
+
+Exemple correct pour un scan Nmap :
+{{"verdict":"VRAI_POSITIF","urgence":"MOYENNE","type_attaque":"Scan_reseau","mitre_technique":"T1046","justification":"La signature 'STREAM Packet with invalid ack' est typique d'un scan TCP furtif. L'IP source est externe au cluster, ce qui renforce la probabilite d'un acte malveillant. Surveiller les connexions suivantes."}}
+
+Reponds maintenant pour l'alerte ci-dessus, en JSON strict :"""
+
+PROMPT_N2 = """Tu es un analyste SOC niveau 2. Analyse l'alerte ci-dessous et produis un rapport d'investigation JSON.
+
+ALERTE A ANALYSER :
+- Titre : {title}
+- Description : {description}
+- Triage N1 (resume) : {n1_summary}
+- Contexte signature : {context}
+
+CONSIGNE IMPORTANTE : Genere du contenu SPECIFIQUE a CETTE alerte. NE RECOPIE PAS l'exemple ci-dessous, il sert UNIQUEMENT a illustrer le format attendu. Tous les champs doivent contenir tes propres mots, fondes sur l'alerte reelle ci-dessus. Si tu ne sais pas, ecris " non determinable depuis l'alerte " plutot qu'un texte generique.
+
+EXEMPLE de sortie (pour une AUTRE alerte, un scan Nmap fictif -- NE PAS RECOPIER) :
+{{
+  "impact": "Reconnaissance du perimetre reseau interne par un acteur externe non authentifie. Aucune compromission active observee a ce stade.",
+  "perimetre": "Les services exposes sur la plage 10.244.0.0/16 du cluster Kubernetes, principalement les pods Wazuh et SOC.",
+  "cause_racine": "Absence de filtrage en bordure permettant a des paquets SYN d'atteindre les pods. Detection via la signature Suricata ET STREAM.",
+  "chaine_attaque": ["Reconnaissance par balayage SYN depuis l'IP 192.0.2.42", "Cartographie des services exposes", "Preparation d'une exploitation ciblee"],
+  "recommandations": {{
+    "immediat": "Bloquer l'IP 192.0.2.42 au niveau du firewall peripherique et alerter l'astreinte SOC.",
+    "court_terme": "Auditer les ports exposes ces 24 dernieres heures via les logs Suricata et correler avec d'autres signatures de scan.",
+    "long_terme": "Mettre en uvre un service mesh avec mTLS pour empecher la cartographie passive."
+  }},
+  "iocs": ["192.0.2.42"],
+  "mitre_technique": "T1046",
+  "confiance": "HAUTE"
+}}
+
+Maintenant produis ton propre JSON, specifique a l'alerte donnee plus haut. Reponds en francais, JSON strict uniquement, pas de texte avant ou apres :"""
+
+# ===== Extraction d'observables =====
+IP_RE     = re.compile(r'\b(?:\d{1,3}\.){3}\d{1,3}\b')
+HASH_RE   = re.compile(r'\b[a-fA-F0-9]{32,64}\b')
+DOMAIN_RE = re.compile(r'\b[a-zA-Z0-9-]{2,}\.[a-zA-Z0-9-]+\.[a-zA-Z]{2,}\b')
+
+def extract_iocs(text):
+    """Extrait IPs publiques + hashes + domaines depuis un texte d'alerte."""
+    iocs = {"ips": [], "hashes": [], "domains": []}
+    for ip in set(IP_RE.findall(text or "")):
+        if ip.startswith("10.244.") or ip.startswith("10.96.") or ip == "127.0.0.1" or ip.startswith("172.17."):
+            continue  # IPs internes K8s, sans interet
+        iocs["ips"].append(ip)
+    iocs["hashes"]  = list(set(HASH_RE.findall(text or "")))
+    iocs["domains"] = [d for d in set(DOMAIN_RE.findall(text or "")) if not d.endswith(".cluster.local")]
+    return iocs
+
+# ===== Deduplication =====
+URGENCE_RANK = {"BASSE": 0, "MOYENNE": 1, "HAUTE": 2, "CRITIQUE": 3}
+
+def dedup_key(title, description):
+    """Cle courte combinant titre + 1ere IP source detectee."""
+    src = IP_RE.search(description or "")
+    src_ip = src.group(0) if src else ""
+    raw = f"{title}|{src_ip}".lower()
+    return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+def is_duplicate(key):
+    """True si la cle a deja ete vue dans la fenetre."""
+    now = time.time()
+    expired = [k for k, (t, _) in dedup_cache.items() if now - t > DEDUP_WINDOW_SEC]
+    for k in expired:
+        del dedup_cache[k]
+    if key in dedup_cache:
+        ts, count = dedup_cache[key]
+        dedup_cache[key] = (ts, count + 1)
+        return True
+    dedup_cache[key] = (now, 1)
+    return False
+
+# ===== Protection anti-flood / DDoS =====
+# Un DDoS genere des milliers d'alertes quasi identiques. Sans garde-fou, le
+# pipeline IA (1 appel LLM par alerte, ~30 s-2 min sur CPU) se sature lui-meme
+# et fait tomber le cluster : l'attaque reussit via notre propre couche
+# d'analyse. On protege le pipeline par 3 mecanismes complementaires :
+#   1. dedup par signature IP-agnostique : rattrape les floods DISTRIBUES que
+#      la dedup exacte (titre + IP) laisse passer (chaque IP = cle differente).
+#   2. mode flood : si le debit d'alertes depasse FLOOD_THRESHOLD, on bascule
+#      tout le triage en HEURISTIQUE deterministe (zero appel LLM).
+#   3. budget LLM borne par cycle + disjoncteur sur Ollama (echecs repetes).
+NUM_RE = re.compile(r'\d+')
+
+def normalize_signature(title):
+    """Cle de signature independante des IP/ports/nombres -- pour detecter un
+    flood distribue (memes alertes, sources variees)."""
+    return NUM_RE.sub('#', (title or '').lower()).strip()[:120]
+
+def record_arrival(now):
+    """Fenetre glissante des arrivees ; retourne le debit courant."""
+    arrival_times.append(now)
+    cutoff = now - FLOOD_WINDOW_SEC
+    while arrival_times and arrival_times[0] < cutoff:
+        arrival_times.popleft()
+    return len(arrival_times)
+
+def sig_flood(signature, now):
+    """Compteur par signature sur la fenetre ; True si la signature depasse le
+    seuil (campagne de flood ciblee a collapser)."""
+    ts, count = sig_counter.get(signature, (now, 0))
+    if now - ts > FLOOD_WINDOW_SEC:
+        ts, count = now, 0
+    count += 1
+    sig_counter[signature] = (ts, count)
+    return count > SIG_FLOOD_THRESHOLD
+
+def breaker_open(now):
+    return now < _cb["open_until"]
+
+def breaker_record(success, now):
+    """Disjoncteur : CB_FAIL_THRESHOLD echecs LLM consecutifs -> on coupe les
+    appels Ollama pendant CB_COOLDOWN_SEC (le triage continue en heuristique)."""
+    if success:
+        _cb["fails"] = 0
+        return
+    _cb["fails"] += 1
+    if _cb["fails"] >= CB_FAIL_THRESHOLD:
+        _cb["open_until"] = now + CB_COOLDOWN_SEC
+        _cb["fails"] = 0
+        print(f" Circuit breaker Ollama OUVERT {CB_COOLDOWN_SEC}s -> triage heuristique")
+
+def gc_state(now):
+    """Borne les structures d'etat pour qu'un flood PROLONGE ne fasse pas fuir
+    la memoire du bot (sinon l'outil anti-DoS finit par s'auto-OOM, 128 Mi).
+      - sig_counter : purge des signatures dont la fenetre est expiree.
+      - processed_alerts : cap dur. L'idempotence DURABLE reste assuree par le
+        marqueur insere dans la description de l'alerte TheHive (un PATCH deja
+        applique est detecte meme apres ce reset)."""
+    stale = [s for s, (ts, _) in sig_counter.items() if now - ts > FLOOD_WINDOW_SEC]
+    for s in stale:
+        del sig_counter[s]
+    if len(processed_alerts) > PROCESSED_CAP:
+        processed_alerts.clear()
+
+# ===== Appels API =====
+def get_alerts():
+    """Recupere les alertes les plus recentes d'abord (limite : 50).
+
+    Pourquoi tri desc + limite : sans tri, TheHive renvoie un ordre arbitraire
+    et les alertes fraichement creees (celles qu'un operateur va cliquer en
+    premier dans l'UI) peuvent attendre des heures derriere une file d'alertes
+    anciennes. On veut enrichir le " haut de la pile " en priorite."""
+    try:
+        # TheHive 4 API: POST /api/alert/_search?range=...&sort=...
+        req = urllib.request.Request(
+            f"{THEHIVE_URL}/api/alert/_search?range=0-50&sort=-createdAt",
+            method='POST')
+        req.add_header('Authorization', f'Bearer {THEHIVE_API_KEY}')
+        req.add_header('Content-Type', 'application/json')
+        r = urllib.request.urlopen(req, json.dumps({"query": {}}).encode(), timeout=30)
+        return json.loads(r.read())
+    except Exception as e:
+        print(f" TheHive: {e}")
+        return []
+
+def call_ollama_json(prompt, max_retries=2):
+    """Appelle Ollama en mode JSON strict avec retry sur parse fail."""
+    payload = {
+        "model": OLLAMA_MODEL,
+        "prompt": prompt,
+        "format": "json",       # mode JSON natif d'Ollama
+        "stream": False,
+        "options": {"temperature": 0.1, "num_predict": 600}
+    }
+    for attempt in range(max_retries + 1):
+        try:
+            req = urllib.request.Request(OLLAMA_URL)
+            req.add_header('Content-Type', 'application/json')
+            r = urllib.request.urlopen(req, json.dumps(payload).encode(), timeout=300)
+            raw = json.loads(r.read()).get("response", "")
+            try:
+                return json.loads(raw)
+            except json.JSONDecodeError:
+                if attempt < max_retries:
+                    print(f" JSON invalide (tentative {attempt+1}), retry...")
+        except Exception as e:
+            print(f" Ollama (tentative {attempt+1}) : {e}")
+    return None
+
+# ===== Validation =====
+N1_REQUIRED = {"verdict", "urgence", "type_attaque", "mitre_technique", "justification"}
+N2_REQUIRED = {"impact", "cause_racine", "recommandations"}
+
+def validate_n1(obj):
+    if not isinstance(obj, dict): return False
+    if not N1_REQUIRED.issubset(obj.keys()): return False
+    if obj.get("verdict") not in ("VRAI_POSITIF", "FAUX_POSITIF"): return False
+    if obj.get("urgence") not in URGENCE_RANK: return False
+    return True
+
+# ===== N2 deterministe (templated) =====
+# qwen2:1.5b sur CPU ne produit pas de N2 free-form fiable : il oscille entre
+# placeholders copies du schema et recopie verbatim de l'exemple du prompt.
+# Plutot que de publier des analyses factuellement fausses, on construit le N2
+# a partir d'elements reels : observables extraits, contexte KB Suricata,
+# verdict N1, type d'attaque. C'est l'approche playbook des SOAR de production.
+
+RECOS_PAR_TYPE = {
+    "Scan_reseau": {
+        "immediat": "Identifier la source du scan et l'inscrire en liste de blocage temporaire sur la NetworkPolicy ou le firewall peripherique. Notifier l'astreinte SOC.",
+        "court_terme": "Auditer les ports reellement exposes vers Internet sur les 24 dernieres heures ; correler avec les autres alertes Suricata (\"ET STREAM\", \"SCAN\") emanant de la meme IP.",
+        "long_terme": "Evaluer la mise en place d'un service mesh (Istio/Linkerd) avec mTLS pour rendre la cartographie passive inoperante ; instaurer une rotation periodique des ports applicatifs non standard.",
+    },
+    "Brute_force": {
+        "immediat": "Verrouiller temporairement le compte cible et bannir l'IP source via fail2ban ou equivalent.",
+        "court_terme": "Imposer la rotation du mot de passe cible, activer le MFA si applicable, et auditer les autres comptes sollicites par la meme IP.",
+        "long_terme": "Deployer un broker d'authentification central (Keycloak, Vault), generaliser MFA et fixer une politique de rate-limiting au niveau de l'ingress.",
+    },
+    "Exploitation": {
+        "immediat": "Isoler le pod/service cible du reste du cluster (NetworkPolicy deny-all), conserver une memoire forensique du pod (\"kubectl debug\" ou snapshot), et alerter le SOC N3.",
+        "court_terme": "Identifier la version vulnerable, deployer le correctif amont, et lancer un scan d'integrite des fichiers du conteneur (Wazuh syscheck).",
+        "long_terme": "Mettre en place un pipeline de scan d'images (Trivy, Checkov) bloquant a la CI, et activer Pod Security Standards en mode restricted.",
+    },
+    "Reconnaissance": {
+        "immediat": "Enregistrer l'IP source dans la liste de surveillance et correler avec les autres evenements en provenance de cette IP sur les dernieres 24 heures.",
+        "court_terme": "Reviser l'inventaire des services exposes et confirmer leur intentionnalite ; durcir les bannieres applicatives pour reduire l'empreinte d'identification.",
+        "long_terme": "Deployer un systeme de honeypot leger pour detourner et qualifier ce type de reconnaissance.",
+    },
+    "DDoS": {
+        "immediat": "Activer le rate-limiting au niveau de l'ingress et notifier le fournisseur de transit pour scrubbing en amont.",
+        "court_terme": "Analyser les patterns de trafic pour distinguer DDoS distribue de pic legitime ; ajuster les seuils HPA en consequence.",
+        "long_terme": "Souscrire un service anti-DDoS manage (Cloudflare, AWS Shield) ou deployer une appliance L7 dediee.",
+    },
+    "Malware": {
+        "immediat": "Mettre le pod/host concerne en quarantaine reseau et capturer les hash d'eventuels binaires suspects pour analyse Cortex (VirusTotal).",
+        "court_terme": "Lancer un scan antivirus complet, verifier l'integrite des images conteneur deployees (signatures), et auditer les pulls Docker recents.",
+        "long_terme": "Activer l'admission de signatures d'images (Cosign/Sigstore) dans le cluster, et instaurer un registre prive d'images approuvees.",
+    },
+    "Anomalie": {
+        "immediat": "Verifier le contexte applicatif et le caractere normal de l'evenement (cron, batch, deploiement en cours) avant toute action.",
+        "court_terme": "Recouper avec les changements recents (commit Git, deploiement) ; valider que l'anomalie ne reflete pas un faux positif d'une nouvelle regle.",
+        "long_terme": "Affiner la baseline comportementale et la knowledge base Suricata pour reduire les anomalies non actionnables.",
+    },
+    "Faux_positif_connu": {
+        "immediat": "Aucune action immediate requise -- alerte classee comme faux positif connu.",
+        "court_terme": "Documenter le pattern dans la knowledge base pour court-circuiter ce type d'alerte en triage automatique.",
+        "long_terme": "Affiner la regle Suricata correspondante (ajustement seuil ou exclusion contextuelle) pour supprimer le bruit a la source.",
+    },
+}
+
+IMPACT_PAR_VERDICT = {
+    "CRITIQUE": "Risque operationnel eleve : la signature detectee correspond a une activite offensive caracterisee et exige une reponse immediate.",
+    "HAUTE": "Risque operationnel significatif : l'evenement presente des indices forts d'activite malveillante en cours.",
+    "MOYENNE": "Risque modere : l'evenement merite une investigation contextuelle pour determiner s'il est isole ou s'inscrit dans un schema plus large.",
+    "BASSE": "Risque faible : evenement de fond susceptible d'etre benin mais tracable pour correlation ulterieure.",
+}
+
+def build_n2_templated(n1_obj, title, kb, iocs):
+    """Construit un N2 RCA deterministe a partir d'elements reels.
+
+    Avantages vs LLM free-form sur petit modele (qwen2:1.5b/0.5b) :
+    - Toujours publie (jamais rejete)
+    - Factuellement correct (utilise les IPs et signatures reelles)
+    - Recommandations alignees sur le type d'attaque (catalogue de
+      playbooks ci-dessus)
+    - Latence quasi nulle (pas d'appel LLM N2)
+    """
+    urgence = n1_obj.get("urgence", "BASSE")
+    type_att = n1_obj.get("type_attaque", "Anomalie")
+    mitre = n1_obj.get("mitre_technique", "T1078")
+
+    src_ips = iocs.get("ips", []) if iocs else []
+    src_ip_str = src_ips[0] if src_ips else "inconnue"
+
+    # Impact : verdict + signature
+    impact = (
+        f"{IMPACT_PAR_VERDICT.get(urgence, IMPACT_PAR_VERDICT['BASSE'])} "
+        f"Signature declenchee : " {title[:120]} "."
+    )
+
+    # Perimetre : KB context si dispo, sinon generique
+    perimetre = (
+        kb["context"] if (kb and kb.get("context"))
+        else "Perimetre a confirmer manuellement a partir des observables ci-dessous."
+    )
+
+    # Cause racine : KB ou hypothese type_attaque
+    cause_racine = (
+        f"Detection par Suricata d'un motif correspondant a : {kb['context']}"
+        if (kb and kb.get("context"))
+        else f"Activite de type " {type_att} " observee depuis l'IP {src_ip_str}, "
+             f"susceptible de relever de la technique MITRE {mitre}."
+    )
+
+    # Chaine d'attaque : 3 etapes basees sur type_attaque
+    chaine = [
+        f"Detection initiale : {title[:80]} (depuis {src_ip_str})",
+        f"Classification N1 : {type_att} / {urgence} / {mitre}",
+        f"Action requise : executer les recommandations immediates ci-dessous",
+    ]
+
+    # Recommandations : catalogue par type_attaque
+    recos = RECOS_PAR_TYPE.get(type_att, RECOS_PAR_TYPE["Anomalie"])
+
+    # IoCs : on remonte les vraies IPs et domaines
+    ioc_list = []
+    ioc_list.extend(iocs.get("ips", []))
+    ioc_list.extend(iocs.get("hashes", []))
+    ioc_list.extend(iocs.get("domains", []))
+
+    confiance = "HAUTE" if (kb or urgence in ("CRITIQUE", "HAUTE")) else "MOYENNE"
+
+    return {
+        "impact": impact,
+        "perimetre": perimetre,
+        "cause_racine": cause_racine,
+        "chaine_attaque": chaine,
+        "recommandations": dict(recos),
+        "iocs": ioc_list,
+        "mitre_technique": mitre,
+        "confiance": confiance,
+        "templated": True,  # marqueur interne (non rendu)
+    }
+
+def normalize_n2(obj, n1_obj=None):
+    """Tolere les variations courantes de qwen2:1.5b sur le schema N2.
+
+    Le LLM produit souvent du contenu utile mais avec des ecarts mineurs :
+    - 'recommandations.immediat' a plat au lieu d'un dict imbrique
+    - 'Mitre_technique' avec majuscule au lieu de 'mitre_technique'
+    - 'Txxxx' placeholder recopie quand il ne sait pas
+    On corrige ces defauts avant validation pour eviter de jeter de bonnes
+    analyses pour de mauvaises raisons."""
+    if not isinstance(obj, dict):
+        return obj
+    # 1. Recommandations a plat -> dict
+    if not isinstance(obj.get("recommandations"), dict):
+        rec = {}
+        for k in ("immediat", "court_terme", "long_terme"):
+            v = obj.pop(f"recommandations.{k}", None) or obj.pop(f"Recommandations.{k}", None)
+            if v:
+                rec[k] = v
+        if rec:
+            obj["recommandations"] = rec
+    # 2. Casse alternative sur mitre_technique
+    if "mitre_technique" not in obj:
+        for alt in ("Mitre_technique", "mitre", "MITRE", "MITRE_technique"):
+            if alt in obj:
+                obj["mitre_technique"] = obj.pop(alt)
+                break
+    # 3. Si MITRE invalide (Txxxx, vide, mauvais format) -> fallback sur N1
+    mt = (obj.get("mitre_technique") or "").strip()
+    if not (mt.lower().startswith("t") and len(mt) >= 4 and mt[1:].isdigit()):
+        if n1_obj and n1_obj.get("mitre_technique"):
+            obj["mitre_technique"] = n1_obj["mitre_technique"]
+    # 4. Champs optionnels manquants -> defauts neutres
+    obj.setdefault("perimetre", "Non determinable depuis l'alerte")
+    obj.setdefault("chaine_attaque", [])
+    obj.setdefault("iocs", [])
+    obj.setdefault("confiance", "MOYENNE")
+    return obj
+
+# Marqueurs explicites prouvant un copier-coller exact des placeholders du
+# prompt -- on ne rejette QUE ces cas-la, pour ne pas etre trop severe.
+N2_HARD_PLACEHOLDERS = (
+    "description en 1-2 phrases",
+    "systemes ou donnees potentiellement affectes",
+    "pas de cause racine pour cette signature",
+    "ips / hashes / domaines visibles",
+    "action urgente (minutes)",
+    "action 24-48h",
+)
+
+def validate_n2(obj):
+    """Validation tolerante : on accepte si la structure de base est la,
+    quitte a publier un N2 imparfait. Mieux vaut un N2 visible et
+    perfectible qu'aucun N2 du tout (qwen2:1.5b sur CPU = limites
+    connues, documentees au chapitre 4 du memoire)."""
+    if not isinstance(obj, dict): return False
+    # Champs obligatoires
+    for k in ("impact", "cause_racine", "recommandations"):
+        if not obj.get(k):
+            return False
+    # Recommandations doit etre un dict avec au moins une des 3 sous-cles
+    rec = obj.get("recommandations")
+    if not isinstance(rec, dict): return False
+    if not any(rec.get(k) for k in ("immediat", "court_terme", "long_terme")):
+        return False
+    # Refus du copier-coller EXACT des placeholders evidents du prompt
+    flat = json.dumps(obj, ensure_ascii=False).lower()
+    if any(marker in flat for marker in N2_HARD_PLACEHOLDERS):
+        return False
+    return True
+
+# ===== Floor de severite (deterministe) =====
+def apply_severity_floor(n1_obj, severity_int, kb):
+    floor = "BASSE"
+    if severity_int >= 12:
+        floor = "CRITIQUE"
+    elif severity_int >= 7:
+        floor = "HAUTE"
+    elif severity_int >= 4:
+        floor = "MOYENNE"
+    if kb and URGENCE_RANK[kb["urgence_min"]] > URGENCE_RANK[floor]:
+        floor = kb["urgence_min"]
+    if URGENCE_RANK.get(n1_obj.get("urgence", "BASSE"), 0) < URGENCE_RANK[floor]:
+        n1_obj["urgence"]  = floor
+        n1_obj["floor_applique"] = True
+    return n1_obj
+
+# ===== Fallback heuristique =====
+def fallback_n1(severity_int, kb):
+    """Sortie deterministe si Ollama echoue ou produit du JSON invalide."""
+    return {
+        "verdict": "VRAI_POSITIF" if (severity_int >= 7 or kb) else "FAUX_POSITIF",
+        "urgence": (kb or {}).get("urgence_min", ("HAUTE" if severity_int >= 7 else "BASSE")),
+        "type_attaque": (kb or {}).get("type_attaque", "Anomalie"),
+        "mitre_technique": (kb or {}).get("mitre", "T1078"),
+        "justification": "Analyse heuristique de fallback (LLM indisponible). Verdict base sur la severite Wazuh et la knowledge base interne.",
+        "fallback": True
+    }
+
+# ===== Rendu Markdown =====
+def render_n1(o):
+    floor = " *(floor applique)*" if o.get("floor_applique") else ""
+    fb = "  *fallback heuristique*" if o.get("fallback") else ""
+    return (
+        f"- **Verdict** : `{o['verdict']}`{fb}\n"
+        f"- **Urgence** : `{o['urgence']}`{floor}\n"
+        f"- **Type d'attaque** : {o['type_attaque']}\n"
+        f"- **MITRE ATT&CK** : `{o['mitre_technique']}`\n"
+        f"- **Justification** : {o['justification']}"
+    )
+
+def render_n2(o):
+    chain = o.get("chaine_attaque") or []
+    chain_str = " -> ".join(map(str, chain)) if isinstance(chain, list) else str(chain)
+    rec = o.get("recommandations") or {}
+    iocs = o.get("iocs") or []
+    iocs_str = ", ".join(map(str, iocs)) if iocs else "_aucun extrait par le LLM_"
+    return (
+        f"- **Impact** : {o.get('impact','-')}\n"
+        f"- **Perimetre** : {o.get('perimetre','-')}\n"
+        f"- **Cause racine** : {o.get('cause_racine','-')}\n"
+        f"- **Chaine d'attaque** : {chain_str}\n"
+        f"- **Recommandations** :\n"
+        f"    - IMMEDIAT -- {rec.get('immediat','-')}\n"
+        f"    - COURT TERME -- {rec.get('court_terme','-')}\n"
+        f"    - LONG TERME -- {rec.get('long_terme','-')}\n"
+        f"- **MITRE ATT&CK** : `{o.get('mitre_technique','-')}` | **Confiance** : {o.get('confiance','-')}\n"
+        f"- **IOCs (LLM)** : {iocs_str}"
+    )
+
+# ===== PATCH TheHive =====
+def update_alert(aid, old_desc, n1_obj, n2_obj, observables, mode='llm'):
+    out  = "\n\n---\n##  Analyse IA SOC Automatisee (v3 -- qwen2)\n"
+    if mode == 'flood':
+        out += ("\n>  **Mode anti-flood actif** : pic d'alertes detecte (possible DDoS). "
+                "Triage **heuristique deterministe** applique pour preserver le pipeline "
+                "(aucun appel LLM). L'analyse LLM est reservee aux alertes hors-pic.\n")
+    out += "\n###  TRIAGE SOC N1\n" + render_n1(n1_obj) + "\n"
+    if n2_obj:
+        out += "\n###  INVESTIGATION SOC N2 (RCA)\n" + render_n2(n2_obj) + "\n"
+    if any(observables.values()):
+        out += "\n###  Observables extraits du payload\n"
+        if observables["ips"]:     out += "- **IPs publiques** : " + ", ".join(f"`{x}`" for x in observables["ips"]) + "\n"
+        if observables["hashes"]:  out += "- **Hashes** : " + ", ".join(f"`{x}`" for x in observables["hashes"]) + "\n"
+        if observables["domains"]: out += "- **Domaines** : " + ", ".join(f"`{x}`" for x in observables["domains"]) + "\n"
+    out += f"\n> *Analyse generee par `{OLLAMA_MODEL}`. Validation humaine requise avant toute action.*\n"
+    try:
+        req = urllib.request.Request(f"{THEHIVE_URL}/api/alert/{aid}", method='PATCH')
+        req.add_header('Authorization', f'Bearer {THEHIVE_API_KEY}')
+        req.add_header('Content-Type', 'application/json')
+        urllib.request.urlopen(req, json.dumps({"description": old_desc + out}).encode(), timeout=30)
+        print(f" Alerte {aid} enrichie")
+    except Exception as e:
+        print(f" PATCH: {e}")
+
+# ===== Boucle principale =====
+def main():
+    sev_lbl = {1:'BASSE', 2:'MOYENNE', 3:'HAUTE', 4:'CRITIQUE'}
+    print(f" AI SOC Bot v3 | Model={OLLAMA_MODEL} | DedupWindow={DEDUP_WINDOW_SEC}s | Poll={POLL_INTERVAL}s")
+    print(f"  Anti-flood | window={FLOOD_WINDOW_SEC}s threshold={FLOOD_THRESHOLD} "
+          f"sigThreshold={SIG_FLOOD_THRESHOLD} maxLLM/cycle={MAX_LLM_PER_CYCLE}")
+    while True:
+        try:
+            llm_budget = MAX_LLM_PER_CYCLE   # budget LLM borne par cycle de poll
+            gc_state(time.time())            # borne l'etat (anti-fuite memoire sous flood)
+            for a in get_alerts():
+                aid = a.get('_id')
+                if not aid or aid in processed_alerts:
+                    continue
+                desc = a.get('description', '') or ''
+                if "##  Analyse IA SOC" in desc or "###  Analyse IA SOC" in desc:
+                    processed_alerts.add(aid); continue
+
+                title = a.get('title', '?')
+                severity_int = a.get('severity', 2)
+                severity_lbl_str = sev_lbl.get(severity_int, '?')
+                short_desc = desc[:800]
+                now = time.time()
+
+                # 1. Deduplication exacte (titre + IP source)
+                key = dedup_key(title, short_desc)
+                if is_duplicate(key):
+                    print(f"  Duplicat ignore : {title[:60]}...")
+                    processed_alerts.add(aid)
+                    continue
+
+                # 2. Dedup par signature IP-agnostique -> collapse des floods DISTRIBUES
+                signature = normalize_signature(title)
+                if sig_flood(signature, now):
+                    print(f" Flood collapse (signature repetee) : {title[:60]}...")
+                    processed_alerts.add(aid)
+                    continue
+
+                # 3. Debit courant sur la fenetre -> bascule en mode flood ?
+                rate = record_arrival(now)
+                flood_mode = rate > FLOOD_THRESHOLD
+
+                # Lookup KB Suricata
+                kb = lookup_suricata(title + " " + short_desc)
+                kb_ctx = kb["context"] if kb else "Pas de contexte preenregistre pour cette signature."
+
+                tag = " FLOOD" if flood_mode else ("KB=oui" if kb else "KB=non")
+                print(f"\n {title}  [sev={severity_lbl_str}]  rate={rate}/{FLOOD_WINDOW_SEC}s  {tag}")
+
+                # Decision : LLM uniquement hors-flood, budget dispo, breaker ferme
+                use_llm = (not flood_mode) and (llm_budget > 0) and (not breaker_open(now))
+                if use_llm:
+                    n1_prompt = PROMPT_N1.format(
+                        title=title, description=short_desc,
+                        severity=severity_lbl_str, context=kb_ctx
+                    )
+                    n1_obj = call_ollama_json(n1_prompt)
+                    ok = validate_n1(n1_obj or {})
+                    breaker_record(ok, now)
+                    if ok:
+                        llm_budget -= 1
+                        mode = 'llm'
+                    else:
+                        print("  N1 invalide -> fallback heuristique")
+                        n1_obj = fallback_n1(severity_int, kb)
+                        mode = 'heuristique'
+                else:
+                    reason = "flood" if flood_mode else ("breaker" if breaker_open(now) else "budget LLM epuise")
+                    print(f"  Triage heuristique ({reason}) -- pipeline LLM preserve")
+                    n1_obj = fallback_n1(severity_int, kb)
+                    mode = 'flood' if flood_mode else 'heuristique'
+
+                n1_obj = apply_severity_floor(n1_obj, severity_int, kb)
+                print(f" N1: {n1_obj['verdict']} / {n1_obj['urgence']} / {n1_obj['type_attaque']} / MITRE {n1_obj['mitre_technique']} [{mode}]")
+
+                # N2 si vrai positif -- approche templated deterministe (pas de LLM,
+                #  donc sans impact sur la charge meme sous flood)
+                n2_obj = None
+                if n1_obj["verdict"] == "VRAI_POSITIF":
+                    obs_for_n2 = extract_iocs(title + " " + desc)
+                    n2_obj = build_n2_templated(n1_obj, title, kb, obs_for_n2)
+
+                # Observables
+                obs = extract_iocs(title + " " + desc)
+
+                # PATCH TheHive
+                update_alert(aid, desc, n1_obj, n2_obj, obs, mode=mode)
+                processed_alerts.add(aid)
+
+        except KeyboardInterrupt:
+            print("\n Arret."); sys.exit(0)
+        except Exception as e:
+            print(f" Erreur boucle : {e}")
+        time.sleep(POLL_INTERVAL)
+
+if __name__ == "__main__":
+    main()

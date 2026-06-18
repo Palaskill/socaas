@@ -1,0 +1,15 @@
+flowchart TB
+    DEV["Dépôt Git<br/>(manifests déclaratifs)"] --> ARGO["ArgoCD<br/>(GitOps)"]
+    VAULT["HashiCorp Vault<br/>(secrets)"] -. "injection" .-> ARGO
+    ARGO --> C1
+    ARGO --> C2
+    subgraph C1["Cluster Production — tenant A"]
+      direction TB
+      G1["Nœuds GPU<br/>(LLM llama3-70b)"]
+      M1["mTLS inter-pods<br/>(service mesh)"]
+    end
+    subgraph C2["Cluster Production — tenant B"]
+      direction TB
+      G2["Nœuds GPU"]
+      M2["mTLS inter-pods"]
+    end

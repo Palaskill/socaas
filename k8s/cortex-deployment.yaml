@@ -45,9 +45,9 @@ spec:
         # Cortex utilise l'Elasticsearch de TheHive pour stocker ses données
         # Cela évite de lancer un 2ème Elasticsearch (économie de ~1Go de RAM)
         - name: es_uri
-          value: "http://thehive-elasticsearch-master:9200"
+          value: "http://cortex-elasticsearch:9200"
         - name: es_hostname
-          value: "thehive-elasticsearch-master"
+          value: "cortex-elasticsearch"
         # JVM opts pour limiter la consommation mémoire
         - name: JAVA_OPTS
           value: "-Xms256m -Xmx256m"

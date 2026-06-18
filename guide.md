@@ -51,8 +51,8 @@ Imagine un hôpital :
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │                    CLUSTER KUBERNETES (Minikube)                 │
-│                    10 Go RAM / 4 CPUs                           │
-│                                                                 │
+│                    12 Go RAM / 4 CPUs                            │
+│                                                                  │
 │  ┌─ Namespace: wazuh ──────────────────────────────────────┐    │
 │  │                                                          │    │
 │  │  🔍 Suricata (DaemonSet)                                │    │
@@ -62,49 +62,52 @@ Imagine un hôpital :
 │  │          ▼                                               │    │
 │  │  📡 Wazuh Manager (StatefulSet)                         │    │
 │  │     Reçoit les alertes Suricata + système                │    │
-│  │     Lance le script custom-w2thive.py ──────────────┐    │    │
-│  │          │                                          │    │    │
-│  │          ▼                                          │    │    │
-│  │  💾 Wazuh Indexer (StatefulSet)                     │    │    │
-│  │     Stocke les logs (OpenSearch)                    │    │    │
-│  │          │                                          │    │    │
-│  │          ▼                                          │    │    │
-│  │  🖥️ Wazuh Dashboard (Deployment)                    │    │    │
-│  │     Interface web de visualisation                   │    │    │
-│  │                                                     │    │    │
-│  └─────────────────────────────────────────────────────┘    │    │
+│  │     Lance custom-w2thive.py → POST /api/alert ───────┐   │    │
+│  │          │                                           │   │    │
+│  │          ▼                                           │   │    │
+│  │  💾 Wazuh Indexer (StatefulSet)                      │   │    │
+│  │     Stocke les logs (OpenSearch)                     │   │    │
+│  │          │                                           │   │    │
+│  │          ▼                                           │   │    │
+│  │  🖥️ Wazuh Dashboard (Deployment)                    │   │    │
+│  │     Interface web de visualisation                   │   │    │
+│  │                                                      │   │    │
+│  └──────────────────────────────────────────────────────┘   │    │
 │                                                             │    │
 │  ┌─ Namespace: soc-tools ──────────────────────────────┐    │    │
-│  │                                                      │ ◄──┘   │
-│  │  📋 TheHive (Deployment)                            │         │
-│  │     Gestion de cas / incidents                       │         │
-│  │     Reçoit les alertes de Wazuh via API              │         │
-│  │          │                  │                        │         │
-│  │          ▼                  ▼                        │         │
-│  │  🔬 Cortex             🗄️ Cassandra + ES + MinIO    │         │
-│  │  Analyse des           Bases de données TheHive      │         │
-│  │  observables                                         │         │
-│  │                                                      │         │
-│  │  🤖 AI SOC Bot (Deployment)                         │         │
-│  │     Lit les alertes TheHive toutes les 15s            │         │
-│  │          │                                           │         │
-│  │          ▼                                           │         │
-│  │  🧠 Ollama / TinyLlama (Deployment)                 │         │
-│  │     Modèle IA qui analyse les alertes                │         │
-│  │     Phase N1: Triage (Vrai/Faux positif)             │         │
-│  │     Phase N2: Investigation RCA (si Vrai Positif)    │         │
-│  │          │                                           │         │
-│  │          ▼                                           │         │
-│  │     Retour vers TheHive (PATCH de l'alerte)          │         │
-│  │                                                      │         │
-│  └──────────────────────────────────────────────────────┘         │
-│                                                                   │
+│  │                                                     │ ◄──┘    │
+│  │  🦋 TheHive 4.1.24 (Deployment, AGPLv3, no-license)│         │
+│  │     Gestion de cas / incidents                      │         │
+│  │     API : POST /api/alert (PAS /api/v1/alert)       │         │
+│  │          │                  │                       │         │
+│  │          ▼                  ▼                       │         │
+│  │  🔬 Cortex 3.1.7        🗄️ thehive4-cassandra      │         │
+│  │  Analyse threat intel    (graph storage)            │         │
+│  │       │                                             │         │
+│  │       └──→ shared cortex-elasticsearch (ES 7.17) ◄──┐│        │
+│  │            • index thehive (TheHive 4)              ││        │
+│  │            • index cortex_6 (Cortex)                ││        │
+│  │                                                     ││        │
+│  │  🤖 AI SOC Bot v3 (Deployment)                      ││        │
+│  │     Lit les alertes (POST /api/alert/_search)       ││        │
+│  │     toutes les 15 secondes                          ││        │
+│  │          │                                          ││        │
+│  │          ▼                                          ││        │
+│  │  🧠 Ollama / qwen2:1.5b (Deployment)                ││        │
+│  │     Phase N1 : Triage (Vrai/Faux positif)           ││        │
+│  │     Phase N2 : Investigation RCA (si Vrai Positif)  ││        │
+│  │          │                                          ││        │
+│  │          ▼                                          ││        │
+│  │     PATCH /api/alert/{id} → enrichissement IA  ─────┘│        │
+│  │                                                      │        │
+│  └──────────────────────────────────────────────────────┘        │
+│                                                                  │
 │  🔐 Sécurité transversale :                                      │
 │     • RBAC (3 ServiceAccounts, 3 Roles, 3 RoleBindings)          │
-│     • NetworkPolicies (9 règles Zero Trust)                       │
-│     • Chaque namespace isolé par défaut (deny-all)                │
-│                                                                   │
-└───────────────────────────────────────────────────────────────────┘
+│     • NetworkPolicies (9 règles Zero Trust)                      │
+│     • Chaque namespace isolé par défaut (deny-all)               │
+│                                                                  │
+└──────────────────────────────────────────────────────────────────┘
 ```
 
 ### Le flux de données en 6 étapes
@@ -120,7 +123,7 @@ Imagine un hôpital :
 | 3 | **Wazuh** | Lit `eve.json`, crée une alerte Wazuh, appelle `custom-w2thive.py` |
 | 4 | **TheHive** | Reçoit l'alerte via API, crée un dossier |
 | 5 | **AI SOC Bot** | Détecte la nouvelle alerte, demande à Ollama de l'analyser |
-| 6 | **Ollama** | Analyse N1 (triage) puis N2 (investigation) si nécessaire |
+| 6 | **Ollama** | Analyse N1 (triage) via le LLM ; le N2 (investigation/RCA) est ensuite construit de façon déterministe (playbook), **sans** appel LLM |
 | 7 | **TheHive** | L'alerte est mise à jour avec l'analyse IA |
 
 ---
@@ -145,14 +148,17 @@ PFE/
 ├── 📁 k8s/                             ← Tous les fichiers Kubernetes créés par nous
 │   ├── 🔐 rbac-policies.yaml           ← Les "badges d'accès" (qui peut faire quoi)
 │   ├── 🔒 network-policies.yaml        ← Les "murs pare-feu" entre namespaces
+│   ├── 🦋 thehive4-stack.yaml          ← Stack TheHive 4 (Cassandra + TheHive 4 + Cortex link)
 │   ├── 🔬 cortex-deployment.yaml       ← Déploiement Cortex (analyse threat intel)
+│   ├── 🗃️ cortex-elasticsearch.yaml    ← ES 7.17.12 partagé Cortex/TheHive 4
 │   ├── 🧠 ollama-deployment.yaml       ← Déploiement Ollama (moteur IA)
 │   ├── 🤖 ai-soc-bot-deployment.yaml   ← Bot IA SOC (ConfigMap + Deployment)
 │   ├── 🐍 ai-soc-bot.py               ← Script Python du bot (version locale)
-│   ├── 🐍 custom-w2thive.py            ← Pont Wazuh → TheHive (traducteur d'alertes)
+│   ├── 🐍 custom-w2thive.py            ← Pont Wazuh → TheHive (API /api/alert)
 │   ├── 🐚 custom-w2thive               ← Wrapper shell du pont ci-dessus
-│   ├── ⚙️ thehive-values.yaml          ← Configuration Helm de TheHive (RAM bridée)
-│   └── 🚀 deploy-tenant.sh             ← Script magique multi-tenant (~600 lignes)
+│   ├── 🛠️ bootstrap-cortex.sh          ← Bootstrap superadmin Cortex (admin/thehive1234)
+│   ├── 🚀 deploy-tenant.sh             ← Script magique multi-tenant (~600 lignes)
+│   └── ⚠️ thehive-values.yaml          ← OBSOLETE (config Helm TheHive 5, gardé pour historique)
 │
 └── 📁 wazuh-kubernetes/                ← Le dépôt officiel Wazuh pour Kubernetes
     └── 📁 wazuh/
@@ -260,21 +266,22 @@ minikube version
 kubectl version --client
 # Sortie attendue : Client Version: v1.35.x
 
-# Vérifier que Helm est installé
-helm version
-# Sortie attendue : version.BuildInfo{Version:"v3.x.x"}
+# Helm n'est PLUS requis pour ce projet (TheHive 4 utilise des manifests
+# directs, pas un chart Helm). On l'installe quand même au cas où :
+helm version 2>/dev/null || echo "Helm non installé — pas critique pour TheHive 4"
 ```
 
 ## Étape 1 : Démarrer le cluster Kubernetes
 
 ```bash
-# Créer/démarrer le cluster Minikube avec 10 Go de RAM et 4 CPUs
-minikube start -p pfe-wazuh --memory=10240 --cpus=4
+# Créer/démarrer le cluster Minikube avec 12 Go de RAM et 4 CPUs
+minikube start -p pfe-wazuh --memory=12288 --cpus=4
 
 # POURQUOI ces paramètres ?
-# • 10240 Mo de RAM = 10 Go (le minimum pour faire tourner toute la stack)
-# • 4 CPUs = 4 cœurs (Cassandra et Elasticsearch sont gourmands)
-# • -p pfe-wazuh = nom du profil (pour ne pas mélanger avec d'autres clusters)
+# • 12288 Mo = 12 Go : 10 Go n'étaient pas suffisants une fois ajoutés
+#   cortex-elasticsearch (ES 7.17 dédié) et le bot IA. Bumpé à 12 Go le 2026-05-06.
+# • 4 CPUs = 4 cœurs (Cassandra + Elasticsearch + Java services = gourmands)
+# • -p pfe-wazuh = nom du profil (isolation par rapport à d'autres clusters Minikube)
 ```
 
 **Vérification :**
@@ -317,73 +324,105 @@ kubectl get pods -n wazuh
 
 ## Étape 3 : Déployer TheHive (la gestion de cas)
 
+> **🔄 Migration TheHive 5 → TheHive 4 (2026-05-07)**
+> Le projet utilisait initialement TheHive 5.7 (chart Helm officiel). Après l'expiration de la **licence Enterprise d'essai (15 jours)**, la plateforme s'est rabattue sur l'état "no-license" qui **bride toutes les permissions sensibles**, dont `manageAlert/update` indispensable au bot IA pour PATCHer une alerte. Aucune action UI ne peut restaurer ce droit (la limite est dans le moteur de licence côté serveur).
+> Solution retenue : retour sur **TheHive 4.1.24** sous licence **AGPLv3 ouverte** (pré-rachat StrangeBee), sans concept de licence. RBAC plus simple (perm `manageAlert` unique), permissions complètes par défaut. Détails dans `05_thehive_cortex.md` § 2.
+
 ```bash
-# Ajouter le dépôt Helm de TheHive
-helm repo add thehive https://thehive-project.github.io/helm-charts
-helm repo update
+# Créer le namespace soc-tools (s'il n'existe pas déjà)
+kubectl create namespace soc-tools 2>/dev/null
 
-# Créer le namespace soc-tools
-kubectl create namespace soc-tools
+# Déployer Cortex + ES dédié (TheHive 4 réutilise cet ES, voir étape 6 plus bas)
+kubectl apply -f k8s/cortex-elasticsearch.yaml
+kubectl apply -f k8s/cortex-deployment.yaml
 
-# Déployer TheHive avec notre fichier de configuration POC
-helm install thehive thehive/thehive -n soc-tools -f k8s/thehive-values.yaml
+# Déployer TheHive 4 (Cassandra + TheHive 4.1.24 + ConfigMap application.conf)
+kubectl apply -f k8s/thehive4-stack.yaml
 
-# POURQUOI un fichier thehive-values.yaml personnalisé ?
-# • TheHive veut normalement 8-16 Go de RAM rien que pour lui
-# • On a BRIDÉ Cassandra à 1.5 Go, Elasticsearch à 1 Go, TheHive à 1 Go
-# • Sans ça, tout le cluster crasherait (on a que 10 Go au total)
+# POURQUOI le manifest custom thehive4-stack.yaml ?
+# • Il n'existe pas de chart Helm officiel maintenu pour TheHive 4
+# • On bride Cassandra à 1.5 Go (heap 1024 Mo) et TheHive 4 à 1.28 Go
+# • TheHive 4 réutilise cortex-elasticsearch (économie de ~1 Go vs un ES dédié)
+#   — pas de conflit, les deux services écrivent dans des index distincts
+#   (cortex_* pour Cortex, thehive* pour TheHive 4)
+# • Cassandra démarre en ~1 min, TheHive 4 finit son init schéma en ~3 min
 ```
 
-**Vérification (attendre 5-10 minutes, Cassandra est lent) :**
+**Vérification (attendre 3-5 minutes au premier démarrage) :**
 ```bash
 kubectl get pods -n soc-tools
 # Sortie attendue :
 # NAME                             READY   STATUS    AGE
-# thehive-xxxxx                    1/1     Running   ...
-# thehive-cassandra-0              1/1     Running   ...
-# thehive-elasticsearch-master-0   1/1     Running   ...
-# thehive-minio-xxxxx              1/1     Running   ...
+# cortex-xxxxx                     1/1     Running   ...
+# cortex-elasticsearch-xxxxx       1/1     Running   ...
+# thehive4-xxxxx                   1/1     Running   ...
+# thehive4-cassandra-0             1/1     Running   ...
 ```
 
-## Étape 4 : Configurer le pont Wazuh → TheHive
+> **TheHive 4 auto-init** : pas besoin du flow "Update Database" comme dans Cortex. TheHive 4 crée automatiquement le compte par défaut **`admin@thehive.local` / `secret`** au premier démarrage.
+
+## Étape 4 : Configurer le pont Wazuh → TheHive 4
+
+> ⚠️ Le script `custom-w2thive.py` a été **patché pour TheHive 4** : il appelle `POST /api/alert` (sans préfixe `/v1`, contrairement à TheHive 5). Le bot IA `ai-soc-bot.py` a été patché de la même manière (`POST /api/alert/_search` pour lister, `PATCH /api/alert/{id}` pour enrichir).
+
+### 4a. Créer l'organisation SOC + le bot user dans TheHive 4
 
 ```bash
-# 4a. Copier le script de traduction dans le pod Wazuh Manager
-kubectl cp k8s/custom-w2thive.py \
-  wazuh/wazuh-manager-master-0:/var/ossec/integrations/custom-w2thive.py
+# Variables : login admin par défaut auto-créé par TheHive 4
+ADMIN_AUTH=$(printf 'admin@thehive.local:secret' | base64)
 
-kubectl cp k8s/custom-w2thive \
-  wazuh/wazuh-manager-master-0:/var/ossec/integrations/custom-w2thive
+# Créer l'organisation SOC
+kubectl exec deploy/ai-soc-bot -n soc-tools -- python3 -c "
+import urllib.request, json
+urllib.request.urlopen(urllib.request.Request('http://thehive:9000/api/v1/organisation',
+    method='POST',
+    data=json.dumps({'name':'SOC','description':'SOC PFE'}).encode(),
+    headers={'Authorization':'Basic $ADMIN_AUTH','Content-Type':'application/json'}), timeout=10)
+"
 
-# Rendre le script exécutable
-kubectl exec wazuh-manager-master-0 -n wazuh -- \
-  chmod 750 /var/ossec/integrations/custom-w2thive.py \
-             /var/ossec/integrations/custom-w2thive
+# Créer le bot Service user dans SOC
+kubectl exec deploy/ai-soc-bot -n soc-tools -- python3 -c "
+import urllib.request, json
+urllib.request.urlopen(urllib.request.Request('http://thehive:9000/api/v1/user',
+    method='POST',
+    data=json.dumps({'login':'wazuh@pfe.local','name':'Wazuh API Bot',
+                     'profile':'analyst','organisation':'SOC','type':'service'}).encode(),
+    headers={'Authorization':'Basic $ADMIN_AUTH','Content-Type':'application/json'}), timeout=10)
+"
 
-kubectl exec wazuh-manager-master-0 -n wazuh -- \
-  chown root:wazuh /var/ossec/integrations/custom-w2thive.py \
-                   /var/ossec/integrations/custom-w2thive
+# Générer une API Key (NON restreinte — différence majeure avec TheHive 5 !)
+kubectl exec deploy/ai-soc-bot -n soc-tools -- python3 -c "
+import urllib.request
+print(urllib.request.urlopen(urllib.request.Request(
+    'http://thehive:9000/api/v1/user/wazuh@pfe.local/key/renew', method='POST',
+    headers={'Authorization':'Basic $ADMIN_AUTH'}), timeout=10).read().decode())
+"
+# → copie la clé renvoyée (ex: XkF/fU2zz2GRuLoW0qJJUC19ix37PLUW)
+```
 
-# POURQUOI on copie dans /var/ossec/integrations/ ?
-# C'est le dossier où Wazuh cherche ses scripts d'intégration.
-# Quand une alerte de niveau ≥ 3 arrive, Wazuh appelle automatiquement
-# ce script en lui passant l'alerte en JSON.
+### 4b. Copier le script de traduction dans le pod Wazuh Manager
+```bash
+kubectl cp k8s/custom-w2thive.py wazuh/wazuh-manager-master-0:/var/ossec/integrations/custom-w2thive.py
+kubectl cp k8s/custom-w2thive    wazuh/wazuh-manager-master-0:/var/ossec/integrations/custom-w2thive
+kubectl exec wazuh-manager-master-0 -n wazuh -- chmod 750 /var/ossec/integrations/custom-w2thive{,.py}
+kubectl exec wazuh-manager-master-0 -n wazuh -- chown root:wazuh /var/ossec/integrations/custom-w2thive{,.py}
+```
 
-# 4b. Configurer Wazuh pour appeler le script
-# Il faut ajouter cette section dans /var/ossec/etc/ossec.conf
-# du pod wazuh-manager-master-0 :
-#
-#   <integration>
-#     <name>custom-w2thive</name>
-#     <hook_url>http://thehive.soc-tools.svc.cluster.local:9000</hook_url>
-#     <api_key>TON_API_KEY_THEHIVE</api_key>
-#     <level>3</level>
-#     <alert_format>json</alert_format>
-#   </integration>
-#
-# COMMENT obtenir l'API Key TheHive ?
-# → Se connecter à TheHive (voir Étape 9), créer un utilisateur bot,
-#   et copier son API Key.
+### 4c. Ajouter le bloc `<integration>` dans `/var/ossec/etc/ossec.conf`
+
+```xml
+<integration>
+  <name>custom-w2thive</name>
+  <hook_url>http://thehive.soc-tools.svc.cluster.local:9000</hook_url>
+  <api_key>COLLER_LA_CLE_GENEREE_EN_4a</api_key>
+  <level>3</level>
+  <alert_format>json</alert_format>
+</integration>
+```
+
+```bash
+# Recharger Wazuh pour appliquer la nouvelle conf
+kubectl exec wazuh-manager-master-0 -n wazuh -- /var/ossec/bin/wazuh-control restart
 ```
 
 ## Étape 5 : Appliquer la sécurité (RBAC + NetworkPolicies)
@@ -418,30 +457,62 @@ kubectl get networkpolicies -A
 # → 3 par namespace (wazuh, soc-tools, ai-module)
 ```
 
-## Étape 6 : Déployer Cortex (analyse d'indicateurs)
+## Étape 6 : Cortex et son lien avec TheHive 4
+
+> Cortex est déjà déployé en parallèle de TheHive 4 (cf. Étape 3). Ici on configure ses utilisateurs/analyzers et on relie TheHive 4 à Cortex.
+
+### 6a. Bootstrap superadmin Cortex (première fois)
 
 ```bash
-kubectl apply -f k8s/cortex-deployment.yaml
+./k8s/bootstrap-cortex.sh
+# → crée admin/thehive1234
+```
 
-# POURQUOI ?
-# Cortex est le "laboratoire" de TheHive. Il peut analyser :
-# - Une IP suspecte (est-elle dans une blacklist ?)
-# - Un hash de fichier (est-ce un virus connu ?)
-# - Une URL (est-ce du phishing ?)
-#
-# Dans notre POC, Cortex partage l'Elasticsearch de TheHive
-# pour économiser ~1 Go de RAM.
+### 6b. Configuration Cortex via UI (`http://localhost:9001` après port-forward)
+
+```bash
+kubectl port-forward svc/cortex -n soc-tools 9001:9001
+```
+
+Puis dans l'UI Cortex (login `admin / thehive1234`) :
+1. **Organizations** → créer **SOC** (Active)
+2. Dans SOC → **Users** → créer 2 utilisateurs :
+   - `socadmin` (read, analyze, **orgadmin**) + mot de passe
+   - `thehive-integration` (read, analyze) + **API Key** (bouton 🔑)
+3. Se déconnecter et se reconnecter en `socadmin` → **Organization** → onglet **Analyzers** → activer 3-5 analyzers (ex: MaxMind_GeoIP, Cyberprotect_ThreatScore, Abuse_Finder)
+4. Récupérer la clé API de `thehive-integration` (👁 Reveal)
+
+Détails complets dans `05_thehive_cortex.md` § 4.5.
+
+### 6c. Connecter TheHive 4 à Cortex (config-as-code)
+
+> Différence avec TheHive 5 : **pas de panneau "Connectors" dans l'UI TheHive 4**. La config Cortex se déclare dans `application.conf` du ConfigMap `thehive4-config`.
+
+Édite `k8s/thehive4-stack.yaml` et remplace le placeholder par la clé de l'étape 6b :
+
+```hocon
+cortex {
+  servers = [
+    {
+      name = "cortex-local"
+      url = "http://cortex:9001"
+      auth { type = "bearer", key = "COLLER_LA_CLE_CORTEX_ICI" }
+      includedTheHiveOrganisations = ["*"]
+    }
+  ]
+}
+```
+
+```bash
+kubectl apply -f k8s/thehive4-stack.yaml
+kubectl rollout restart deployment/thehive4 -n soc-tools
 ```
 
 **Vérification :**
 ```bash
-kubectl get pods -n soc-tools -l app=cortex
-# → cortex-xxxxx   1/1   Running
-
-# Tester l'API
-kubectl port-forward svc/cortex -n soc-tools 9001:9001 &
-curl http://localhost:9001/api/status
-# → {"versions":{"Cortex":"3.1.7-1",...},"status":"OK"} ✅
+kubectl exec deploy/thehive4 -n soc-tools -- curl -s http://localhost:9000/api/status \
+  | python3 -c "import sys,json; print(json.load(sys.stdin)['connectors']['cortex'])"
+# → {'enabled': True, 'status': 'OK', 'servers': [{'name': 'cortex-local', 'status': 'OK', ...}]}
 ```
 
 ## Étape 7 : Déployer Ollama + le Bot IA SOC
@@ -452,10 +523,14 @@ kubectl apply -f k8s/ollama-deployment.yaml
 
 # POURQUOI ?
 # Ollama est un serveur qui fait tourner des modèles IA (LLM).
-# Au démarrage, il télécharge automatiquement "tinyllama" (637 Mo),
-# un petit modèle capable de comprendre et analyser du texte.
+# Au démarrage, il télécharge automatiquement "qwen2:1.5b" (~934 Mo),
+# un modèle multilingue d'Alibaba (1.5 milliard de paramètres) qui
+# gère bien le français et suit fidèlement les schémas JSON imposés.
 # C'est l'équivalent d'un mini-ChatGPT qui tourne EN LOCAL,
-# sans envoyer aucune donnée sur Internet.
+# sans envoyer aucune donnée sur Internet. Le pod Ollama est dimensionné
+# à 2.2 Gi de RAM pour ce modèle.
+# Note historique : tinyllama (incohérent) → qwen2:0.5b (triage limité)
+# → qwen2:1.5b (choix final, mai 2026 ; cluster bumpé à 12 Go).
 
 # 7b. Déployer le Bot IA SOC (le cerveau analytique)
 kubectl apply -f k8s/ai-soc-bot-deployment.yaml
@@ -463,11 +538,12 @@ kubectl apply -f k8s/ai-soc-bot-deployment.yaml
 # POURQUOI ?
 # Ce bot Python tourne en boucle. Toutes les 15 secondes :
 # 1. Il interroge TheHive : "Y a-t-il de nouvelles alertes ?"
-# 2. S'il en trouve une → il demande à Ollama de l'analyser
-# 3. PHASE N1 (Triage) : "Est-ce un vrai positif ou un faux positif ?"
-# 4. PHASE N2 (Investigation) : Si c'est un vrai positif,
-#    "Quelle est la cause racine ? Quel est l'impact ?"
-# 5. Il met à jour l'alerte dans TheHive avec l'analyse IA
+# 2. PHASE N1 (Triage) via le LLM Ollama : "Vrai ou faux positif ?
+#    Urgence ? Type d'attaque ?"
+# 3. PHASE N2 (Investigation) : si c'est un vrai positif, le bot construit
+#    un RCA de façon DÉTERMINISTE (playbook par type d'attaque) — PAS un
+#    2e appel LLM : cause racine, impact, chaîne d'attaque, recommandations.
+# 4. Il met à jour l'alerte dans TheHive avec l'analyse (N1 + N2)
 ```
 
 **Vérification :**
@@ -479,10 +555,11 @@ kubectl get pods -n soc-tools
 
 # Suivre les logs du bot en temps réel
 kubectl logs -l app=ai-soc-bot -n soc-tools -f
-# → 🤖 AI SOC Bot v2 | TheHive=http://thehive:9000 | Model=tinyllama
-# → 🚨 Suricata: Alert - ...
-# → 📋 N1: ...
-# → ✅ Alerte enrichie !
+# → 🤖 AI SOC Bot v3 | Model=qwen2:1.5b | DedupWindow=300s | Poll=15s
+# → 🛡️  Anti-flood | window=60s threshold=30 sigThreshold=15 maxLLM/cycle=5
+# → 🚨 Suricata: Alert - SURICATA STREAM excessive retransmissions  [sev=BASSE]  rate=1/60s  KB=oui
+# → 📋 N1: VRAI_POSITIF / CRITIQUE / Scan_reseau / MITRE T1046 [llm]
+# → ✅ Alerte ~xxxxx enrichie
 ```
 
 ## Étape 8 : Vérifier que TOUT fonctionne
@@ -491,25 +568,27 @@ kubectl logs -l app=ai-soc-bot -n soc-tools -f
 # Commande unique pour tout vérifier d'un coup
 kubectl get pods -A | grep -v kube-system
 
-# Sortie attendue (11 pods, tous en Running 1/1) :
-# soc-tools     ai-soc-bot-xxxxx          1/1   Running
-# soc-tools     cortex-xxxxx              1/1   Running
-# soc-tools     ollama-xxxxx              1/1   Running
-# soc-tools     thehive-xxxxx             1/1   Running
-# soc-tools     thehive-cassandra-0       1/1   Running
-# soc-tools     thehive-elasticsearch-0   1/1   Running
-# soc-tools     thehive-minio-xxxxx       1/1   Running
-# wazuh         suricata-xxxxx            1/1   Running
-# wazuh         wazuh-dashboard-xxxxx     1/1   Running
-# wazuh         wazuh-indexer-0           1/1   Running
-# wazuh         wazuh-manager-master-0    1/1   Running
+# Sortie attendue (10 pods, tous en Running 1/1) :
+# soc-tools     ai-soc-bot-xxxxx              1/1   Running
+# soc-tools     cortex-xxxxx                  1/1   Running
+# soc-tools     cortex-elasticsearch-xxxxx    1/1   Running
+# soc-tools     ollama-xxxxx                  1/1   Running
+# soc-tools     thehive4-xxxxx                1/1   Running
+# soc-tools     thehive4-cassandra-0          1/1   Running
+# wazuh         suricata-xxxxx                1/1   Running
+# wazuh         wazuh-dashboard-xxxxx         1/1   Running
+# wazuh         wazuh-indexer-0               1/1   Running
+# wazuh         wazuh-manager-master-0        1/1   Running
+
+# Note : pas de minio ni d'elasticsearch séparé pour TheHive contrairement à TH5 —
+# TheHive 4 réutilise cortex-elasticsearch (économie de RAM).
 ```
 
 ## Étape 9 : Accéder aux interfaces web
 
 ```bash
 # Ouvrir le Dashboard Wazuh (dans un terminal séparé)
-kubectl port-forward svc/dashboard -n wazuh 5601:5601
+kubectl port-forward svc/dashboard -n wazuh 5601:443
 # → Navigateur : https://localhost:5601
 # → Login : admin / SecretPassword (ou selon ta config)
 
@@ -521,7 +600,8 @@ kubectl port-forward svc/thehive -n soc-tools 9000:9000
 # Ouvrir Cortex (dans un autre terminal)
 kubectl port-forward svc/cortex -n soc-tools 9001:9001
 # → Navigateur : http://localhost:9001
-# → Premier accès : Créer le compte admin
+# → Login superadmin : admin / thehive1234 (créé par bootstrap-cortex.sh)
+# → Login orgadmin SOC : socadmin / socadmin (créé manuellement à l'Étape 6b)
 ```
 
 ---
@@ -535,7 +615,7 @@ C'est le scénario que tu peux montrer à ton encadrant en direct.
 ### Étape 1 : Vérifie que tout est Running
 ```bash
 kubectl get pods -A | grep -v kube-system | grep -c "Running"
-# → Doit afficher 11 (ou le nombre de tes pods)
+# → Doit afficher 10 (TheHive 4 a ~1 pod en moins que TheHive 5 qui avait minio)
 ```
 
 ### Étape 2 : Ouvre les logs du bot IA en temps réel
@@ -544,11 +624,14 @@ kubectl get pods -A | grep -v kube-system | grep -c "Running"
 kubectl logs -l app=ai-soc-bot -n soc-tools -f
 ```
 
-### Étape 3 : Ouvre TheHive pour voir les alertes
+### Étape 3 : Ouvre TheHive 4 pour voir les alertes
 ```bash
-# Terminal 2 : Port-forward TheHive
+# Terminal 2 : Port-forward TheHive 4
 kubectl port-forward svc/thehive -n soc-tools 9000:9000
 # → Ouvre http://localhost:9000 dans le navigateur
+# → Login : admin@thehive.local / secret
+# → Bascule sur l'organisation SOC (sélecteur d'org en haut)
+# → Menu de gauche : Alerts (les alertes Wazuh apparaissent ici)
 ```
 
 ### Étape 4 : Lance l'attaque simulée
@@ -567,17 +650,17 @@ sudo nmap -sS -A 10.244.0.0/16
 
 **Dans le Terminal 1 (logs du bot) tu verras :**
 ```
-🚨 Suricata: Alert - SURICATA STREAM excessive retransmissions (Sévérité: BASSE)
-📋 N1: VERDICT: VRAI_POSITIF / URGENCE: BASSE / TYPE: Scan réseau...
-🔍 → Investigation N2...
-✅ Alerte ~123456 enrichie !
+🚨 Suricata: Alert - SURICATA STREAM excessive retransmissions  [sev=BASSE]  rate=1/60s  KB=oui
+📋 N1: VRAI_POSITIF / CRITIQUE / Scan_reseau / MITRE T1046 [llm]
+✅ Alerte ~24624 enrichie
 ```
 
-**Dans TheHive (navigateur) tu verras :**
-- L'alerte apparaît dans la liste
-- En cliquant dessus, tu vois l'analyse IA :
-  - `📋 TRIAGE SOC N1` : Le verdict (vrai/faux positif)
-  - `🔍 INVESTIGATION SOC N2 (RCA)` : L'analyse de la cause racine
+**Dans TheHive 4 (navigateur, org SOC) tu verras :**
+- L'alerte apparaît dans **Alerts** avec son titre Suricata
+- En cliquant dessus, la **description** affiche l'analyse IA :
+  - `📋 TRIAGE SOC N1` : verdict (vrai/faux positif), urgence, type d'attaque, MITRE technique
+  - `🔍 INVESTIGATION SOC N2 (RCA)` : impact, périmètre, cause racine, chaîne d'attaque, recommandations (immédiat/court/long terme), IoCs, confiance — **généré de façon déterministe** (playbook), pas par le LLM
+- Tu peux ensuite **promouvoir l'alerte en Case** (bouton "Import") puis **Run analyzers Cortex** sur les observables IP/domaine pour enrichir avec MaxMind GeoIP, ThreatScore, etc.
 
 ### Étape 6 : Montre le script multi-tenant
 ```bash
@@ -595,7 +678,7 @@ sudo nmap -sS -A 10.244.0.0/16
 ## Démarrer / Arrêter le cluster
 ```bash
 # Démarrer
-minikube start -p pfe-wazuh --memory=10240 --cpus=4
+minikube start -p pfe-wazuh --memory=12288 --cpus=4
 
 # Arrêter (les données sont conservées)
 minikube stop -p pfe-wazuh
@@ -625,8 +708,11 @@ kubectl logs -l app=ai-soc-bot -n soc-tools -f
 # Logs de Wazuh Manager
 kubectl logs wazuh-manager-master-0 -n wazuh --tail=50
 
-# Logs de TheHive
-kubectl logs -l app=thehive -n soc-tools --tail=50
+# Logs de TheHive 4
+kubectl logs -l app=thehive4 -n soc-tools --tail=50
+
+# Logs de Cassandra (backend graph TheHive 4)
+kubectl logs thehive4-cassandra-0 -n soc-tools --tail=20
 
 # Logs de Cortex
 kubectl logs -l app=cortex -n soc-tools --tail=20
@@ -641,7 +727,7 @@ kubectl logs -l app=ollama -n soc-tools --tail=20
 kubectl rollout restart deployment/ai-soc-bot -n soc-tools
 
 # Méthode forte : supprimer le pod (K8s le recrée automatiquement)
-kubectl delete pod -l app=thehive -n soc-tools
+kubectl delete pod -l app=thehive4 -n soc-tools
 
 # Forcer la suppression d'un pod bloqué
 kubectl delete pod NOM_DU_POD -n NAMESPACE --force --grace-period=0
@@ -692,24 +778,39 @@ resources:
 ```
 
 ## ❌ Problème : Le bot IA dit "Ollama: timed out"
-**Cause** : TinyLlama met trop de temps à répondre (normal sur CPU, ~2-5 min par alerte).  
+**Cause** : qwen2:1.5b met trop de temps à répondre (normal sur CPU, ~30 s à 2 min par alerte selon la charge).
 **Solution** : Attendre. Le timeout est de 300 secondes. Si ça persiste, vérifier qu'Ollama est Running.
 
 ## ❌ Problème : Le bot IA dit "TheHive: Connection refused"
-**Cause** : TheHive n'est pas encore prêt (Cassandra démarre lentement).  
-**Solution** : Attendre 5-10 minutes. Vérifier :
+**Cause #1** — TheHive n'est pas encore prêt au premier démarrage (Cassandra + schema TheHive 4 prend ~3 min).
+**Cause #2** — TheHive vient d'être redéployé (`kubectl rollout restart`) ; pendant ~30 s l'ancien pod termine avant que le nouveau soit Ready, le bot retry et passe.
+**Solution** :
 ```bash
-kubectl get pods -n soc-tools -l app=thehive
-# Doit être 1/1 Running
+kubectl get pods -n soc-tools -l app=thehive4
+# Doit être 1/1 Running. Si oui et le bot continue à râler → kubectl rollout restart deployment/ai-soc-bot -n soc-tools
+```
+
+## ❌ Problème : Le bot IA dit "PATCH: HTTP Error 403: Forbidden"
+**Cause spécifique TheHive 5 (résolue en migrant vers TheHive 4)** : la licence Enterprise d'essai a expiré et la plateforme bloque `manageAlert/update`.
+**Solution** : on est passés sur **TheHive 4.1.24** AGPLv3 (cf. Étape 3). Si ce message réapparaît sous TheHive 4, c'est que la clé API a été révoquée — régénérer via :
+```bash
+kubectl exec deploy/ai-soc-bot -n soc-tools -- python3 -c "
+import urllib.request, base64
+auth = base64.b64encode(b'admin@thehive.local:secret').decode()
+print(urllib.request.urlopen(urllib.request.Request(
+    'http://thehive:9000/api/v1/user/wazuh@pfe.local/key/renew',
+    method='POST', headers={'Authorization':f'Basic {auth}'}), timeout=10).read().decode())
+"
+# → coller la nouvelle clé dans ai-soc-bot-deployment.yaml + ossec.conf, redémarrer
 ```
 
 ## ❌ Problème : Les pods ne démarrent pas après un reboot
 ```bash
-# Relancer Minikube
-minikube start -p pfe-wazuh --memory=10240 --cpus=4
+# Relancer Minikube avec les bonnes ressources
+minikube start -p pfe-wazuh --memory=12288 --cpus=4
 
 # Attendre 2-3 minutes que K8s redémarre tous les pods
-sleep 120 && kubectl get pods -A | grep -v kube-system
+kubectl get pods -A | grep -v kube-system
 ```
 
 ---
@@ -735,10 +836,12 @@ sleep 120 && kubectl get pods -A | grep -v kube-system
 | **RBAC** | Role-Based Access Control : "qui a le droit de faire quoi" |
 | **NetworkPolicy** | Un pare-feu entre les pods (qui peut parler à qui) |
 | **Zero Trust** | "Ne fais confiance à personne, vérifie tout" — philosophie de sécurité |
-| **LLM** | Large Language Model : un modèle d'IA comme ChatGPT (ici : TinyLlama) |
-| **Helm** | Un "gestionnaire de packages" pour Kubernetes (comme apt pour Ubuntu) |
+| **LLM** | Large Language Model : un modèle d'IA comme ChatGPT (ici : qwen2:1.5b, pour le triage N1) |
+| **Helm** | Un "gestionnaire de packages" pour Kubernetes (comme apt pour Ubuntu) — utilisé initialement pour TheHive 5, plus nécessaire avec TheHive 4 |
 | **Kustomize** | Un outil K8s pour personnaliser des fichiers YAML sans les modifier directement |
 | **HPA** | Horizontal Pod Autoscaler : K8s ajoute automatiquement des pods si la charge augmente |
 | **Multi-tenant** | Servir plusieurs clients sur la même infrastructure, chacun isolé des autres |
 | **API REST** | Une interface standard pour que les programmes communiquent entre eux via HTTP |
 | **JWT** | JSON Web Token : un "ticket d'entrée" numérique pour l'authentification |
+| **AGPLv3** | Licence open-source forte (utilisée par TheHive 4) — pas de notion de licence d'essai ni de bridage |
+| **JanusGraph** | Moteur de stockage graph utilisé par TheHive 4 (backend Cassandra + ES) |

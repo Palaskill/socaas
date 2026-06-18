@@ -1,0 +1,27 @@
+# ---- Tooling (regenerable, large) ----
+.tools/
+
+# ---- Secrets (real values never committed; commit *.example.yaml only) ----
+k8s/thehive-bot-secret.yaml
+**/*secret*.yaml
+!**/*secret*.example.yaml
+
+# ---- Python ----
+__pycache__/
+*.pyc
+*.pyo
+
+# ---- OS / editor ----
+.DS_Store
+*.swp
+
+# ---- LaTeX build artifacts (keep .tex sources and main.pdf) ----
+*.aux
+*.fdb_latexmk
+*.fls
+*.log
+*.lof
+*.lot
+*.out
+*.toc
+*.synctex.gz

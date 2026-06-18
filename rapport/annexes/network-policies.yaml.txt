@@ -1,0 +1,164 @@
+# =============================================================
+# NetworkPolicies : Pare-feu inter-namespaces
+# =============================================================
+# Ces regles definissent QUI peut communiquer avec QUI au 
+# niveau reseau dans le cluster. C'est le "coupe-feu" logique.
+#
+# Principe : Par defaut, tout bloquer, puis ouvrir uniquement
+# les flux necessaires (Zero Trust Networking).
+# =============================================================
+
+# --- 1. Isolation par defaut du namespace wazuh ---
+# Bloque TOUT le trafic entrant sauf les exceptions definies apres.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: wazuh
+spec:
+  podSelector: {}  # S'applique a TOUS les pods du namespace
+  policyTypes:
+    - Ingress
+
+---
+# --- 2. Autoriser le trafic interne au namespace wazuh ---
+# Les composants Wazuh (Manager, Indexer, Dashboard, Suricata) 
+# doivent pouvoir se parler entre eux.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-wazuh-internal
+  namespace: wazuh
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}  # N'importe quel pod de CE namespace
+
+---
+# --- 3. Autoriser soc-tools -> wazuh (flux Suricata->TheHive) ---
+# TheHive/Cortex (namespace soc-tools) doivent pouvoir recuperer
+# des donnees aupres de Wazuh Manager via l'API (port 55000).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-soc-to-wazuh-api
+  namespace: wazuh
+spec:
+  podSelector:
+    matchLabels:
+      app: wazuh-manager
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: soc-tools
+      ports:
+        - protocol: TCP
+          port: 55000  # API Wazuh Manager
+        - protocol: TCP
+          port: 1515   # Port d'enregistrement agents
+
+---
+# --- 4. Isolation par defaut du namespace soc-tools ---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: soc-tools
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+
+---
+# --- 5. Autoriser le trafic interne a soc-tools ---
+# TheHive <-> Cassandra <-> Elasticsearch <-> Cortex <-> Ollama
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-soc-internal
+  namespace: soc-tools
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}
+
+---
+# --- 6. Autoriser wazuh -> soc-tools (Wazuh pousse les alertes vers TheHive) ---
+# Le manager Wazuh doit pouvoir envoyer des alertes a TheHive (port 9000).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-wazuh-to-thehive
+  namespace: soc-tools
+spec:
+  podSelector:
+    matchLabels:
+      app: thehive
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: wazuh
+      ports:
+        - protocol: TCP
+          port: 9000
+
+---
+# --- 7. Autoriser ai-module -> soc-tools (le bot IA parle a TheHive et Ollama) ---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ai-to-soc
+  namespace: soc-tools
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ai-module
+      ports:
+        - protocol: TCP
+          port: 9000   # TheHive
+        - protocol: TCP
+          port: 11434  # Ollama
+
+---
+# --- 8. Isolation par defaut du namespace ai-module ---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: ai-module
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+
+---
+# --- 9. Autoriser le trafic interne a ai-module ---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ai-internal
+  namespace: ai-module
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}

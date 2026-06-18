@@ -1,0 +1,239 @@
+% =====================================================================
+%  Chapitre 3 — Architecture & Conception
+%  PFE : SIEM Cloud-Native augmenté par l'IA
+% ---------------------------------------------------------------------
+%  Préambule requis (cf. main.tex) : babel(french), graphicx, booktabs,
+%  tabularx, xcolor[table], hyperref, caption, listings
+% =====================================================================
+
+\definecolor{pfeheader}{HTML}{1F3B57}
+\definecolor{pferow}{HTML}{EAF0F6}
+
+\chapter{Architecture \& Conception}
+\label{chap:conception}
+
+Ce chapitre traduit les besoins identifiés en une architecture concrète. Il
+présente d'abord la vue d'ensemble du déploiement Kubernetes, puis justifie les
+choix technologiques, détaille le modèle de sécurité (RBAC, NetworkPolicies,
+Zero-Trust), expose les deux modèles multi-tenant et, enfin, décrit le pipeline
+de données de bout en bout, de la détection réseau à l'enrichissement par
+l'intelligence artificielle.
+
+\section{Architecture globale}
+\label{sec:archi-globale}
+
+La plateforme est déployée sur un cluster Kubernetes mono-nœud (Minikube),
+dimensionné à \textbf{12~Go de RAM et 4~vCPU}, afin de tenir dans l'enveloppe
+matérielle du poste de laboratoire (16~Go). Les composants sont répartis en
+\textbf{deux espaces de noms (namespaces) applicatifs} cloisonnés, plus un
+namespace \texttt{ai-module} réservé à de futurs composants d'IA avancés :
+
+\begin{itemize}
+  \item \textbf{Namespace \texttt{wazuh}} : le cœur SIEM et la détection réseau
+        — Wazuh Manager (StatefulSet), Wazuh Indexer (StatefulSet, OpenSearch),
+        Wazuh Dashboard (Deployment) et Suricata (DaemonSet).
+  \item \textbf{Namespace \texttt{soc-tools}} : la couche SOAR et IA — TheHive~4
+        et sa base Cassandra, l'instance Elasticsearch partagée
+        (\texttt{cortex-elasticsearch}), Cortex, le moteur d'inférence Ollama et
+        le bot d'analyse IA.
+\end{itemize}
+
+La figure~\ref{fig:archi-globale} présente le schéma de déploiement et les flux
+principaux. Une attaque réseau est captée par Suricata, remontée à Wazuh, qui la
+transmet à TheHive ; le bot IA enrichit alors l'alerte avant restitution à
+l'analyste.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{figures/fig3-1-architecture-globale}
+  \caption{Architecture de déploiement Kubernetes : namespaces, composants et
+           flux principaux.}
+  \label{fig:archi-globale}
+\end{figure}
+
+\section{Choix technologiques justifiés}
+\label{sec:choix-techno}
+
+Les briques retenues (synthétisées au chapitre précédent,
+tableau~\ref{tab:synthese}) répondent à trois exigences transverses :
+\emph{open-source}, \emph{intégrabilité} et \emph{sobriété en ressources}. Le
+tableau~\ref{tab:composants} précise les versions effectivement déployées.
+
+\begin{table}[H]
+  \centering
+  \caption{Composants logiciels et versions déployées.}
+  \label{tab:composants}
+  \rowcolors{2}{pferow}{white}
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabularx}{\textwidth}{>{\bfseries}p{3.4cm} >{\raggedright\arraybackslash}p{4.6cm} X}
+    \rowcolor{pfeheader}
+    \textcolor{white}{Composant} & \textcolor{white}{\textbf{Image / version}} &
+    \textcolor{white}{\textbf{Rôle}} \\
+    \midrule
+    Orchestration & Minikube v1.35 (K8s) & Cluster mono-nœud \\
+    Wazuh         & Wazuh 4.9.0 & SIEM (Manager, Indexer, Dashboard) \\
+    Suricata      & \texttt{jasonish/suricata:latest} & IDS réseau (DaemonSet) \\
+    TheHive       & \texttt{thehiveproject/thehive4:4.1.24} & Gestion de cas (SOAR) \\
+    Cassandra     & \texttt{cassandra:3.11} & Backend graphe de TheHive \\
+    Elasticsearch & \texttt{elasticsearch:7.17.12} & Index partagé Cortex/TheHive \\
+    Cortex        & \texttt{thehiveproject/cortex:3.1.7} & Moteur d'analyse \\
+    Ollama        & \texttt{ollama/ollama} (\texttt{qwen2:1.5b}) & Inférence LLM locale \\
+    Bot IA        & \texttt{python:3.11-slim} & Pipeline d'analyse N1/N2 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+Trois décisions de conception méritent d'être justifiées :
+
+\begin{itemize}
+  \item \textbf{TheHive~4 plutôt que TheHive~5.} La version~5, dont la licence
+        d'essai Enterprise expire au bout de 15~jours, bride alors les
+        permissions sensibles (dont la mise à jour d'alerte), indispensables à
+        l'automatisation. La version~4.1.24, sous licence ouverte \emph{AGPLv3},
+        ne comporte aucun mécanisme de licence et offre les permissions
+        complètes par défaut.
+  \item \textbf{Une instance Elasticsearch~7.17 partagée.} Cortex~3.1.7 ne
+        dialogue qu'avec le protocole Elasticsearch~7.x ; une instance dédiée
+        \texttt{cortex-elasticsearch} est donc déployée, puis \emph{réutilisée}
+        par TheHive~4 (compatible 7.x), l'isolation se faisant par préfixes
+        d'index (\texttt{cortex\_*} et \texttt{thehive*}). Économie : un
+        Elasticsearch en moins.
+  \item \textbf{Un LLM local et un N2 déterministe.} Le modèle
+        \texttt{qwen2:1.5b} s'exécute sur CPU et garantit la confidentialité
+        (aucune donnée ne quitte le cluster). Le triage~N1 est confié au LLM,
+        tandis que l'investigation~N2 est produite par un moteur de playbooks
+        déterministe — un petit modèle sur CPU ne produisant pas de RCA
+        \emph{free-form} fiable.
+\end{itemize}
+
+\section{Modèle de sécurité : RBAC, NetworkPolicies et Zero-Trust}
+\label{sec:securite}
+
+La sécurité de la plateforme repose sur deux mécanismes natifs de Kubernetes,
+appliqués selon le principe du \textbf{moindre privilège} et du
+\textbf{Zero-Trust}.
+
+\paragraph{RBAC (contrôle d'accès).}
+Chaque namespace dispose de son propre \texttt{ServiceAccount}
+(\texttt{wazuh-sa}, \texttt{soc-tools-sa}, \texttt{ai-module-sa}), associé à un
+\texttt{Role} en \emph{lecture seule} (verbes \texttt{get}, \texttt{list},
+\texttt{watch}) limité aux \emph{pods}, \emph{services}, \emph{configmaps} et
+journaux de son propre namespace. Aucun compte ne peut modifier ou supprimer une
+ressource, ni agir hors de son périmètre.
+
+\paragraph{NetworkPolicies (pare-feu L3/L4).}
+Le réseau applique une posture \emph{default-deny} : sur chaque namespace, une
+politique \texttt{default-deny-ingress} bloque tout trafic entrant, puis seules
+les communications strictement nécessaires sont ouvertes
+(figure~\ref{fig:secu-flux}, tableau~\ref{tab:flux}). Au total, neuf
+NetworkPolicies sont définies : trois \emph{default-deny}, trois autorisations
+internes (trafic intra-namespace) et trois autorisations inter-namespaces
+ciblées par étiquette de pod et par port.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.9\textwidth]{figures/fig3-2-securite-flux}
+  \caption{Flux réseau autorisés (Zero-Trust) : tout le reste est bloqué par
+           défaut.}
+  \label{fig:secu-flux}
+\end{figure}
+
+\begin{table}[H]
+  \centering
+  \caption{Matrice des flux inter-namespaces autorisés.}
+  \label{tab:flux}
+  \rowcolors{2}{pferow}{white}
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabularx}{\textwidth}{>{\bfseries}p{2.4cm} >{\raggedright\arraybackslash}p{3.2cm} >{\raggedright\arraybackslash}p{2.4cm} X}
+    \rowcolor{pfeheader}
+    \textcolor{white}{Source} & \textcolor{white}{\textbf{Destination}} &
+    \textcolor{white}{\textbf{Ports}} & \textcolor{white}{\textbf{Justification}} \\
+    \midrule
+    soc-tools & wazuh (\texttt{wazuh-manager}) & 55000, 1515 & API Wazuh et enregistrement d'agents. \\
+    wazuh     & soc-tools (\texttt{thehive}) & 9000 & Envoi des alertes vers TheHive. \\
+    ai-module & soc-tools (\texttt{thehive}, \texttt{ollama}) & 9000, 11434 & Le bot interroge TheHive et Ollama. \\
+    \multicolumn{4}{l}{\itshape Tout autre flux est refusé (default-deny-ingress).} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\section{Modèle multi-tenant : \emph{shared} versus \emph{dedicated}}
+\label{sec:multitenant}
+
+Dans une logique de fournisseur de services de sécurité managés (\emph{MSSP}),
+deux modèles d'hébergement coexistent (figure~\ref{fig:multitenant},
+tableau~\ref{tab:shared-dedic}) :
+
+\begin{itemize}
+  \item \textbf{Shared Platform} : tous les clients partagent les mêmes
+        instances Wazuh et TheHive, l'isolation reposant sur les \emph{groupes
+        d'agents} Wazuh. Modèle économique, adapté aux entités peu sensibles.
+  \item \textbf{Dedicated Instance} : chaque client reçoit sa \emph{propre} pile
+        complète dans un namespace isolé (RBAC et NetworkPolicies dédiés).
+        Modèle plus coûteux, exigé par les secteurs réglementés (banque, santé,
+        défense).
+\end{itemize}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.92\textwidth]{figures/fig3-3-multitenant}
+  \caption{Modèles multi-tenant : plateforme partagée versus instances
+           dédiées.}
+  \label{fig:multitenant}
+\end{figure}
+
+\begin{table}[H]
+  \centering
+  \caption{Comparaison des deux modèles multi-tenant.}
+  \label{tab:shared-dedic}
+  \rowcolors{2}{pferow}{white}
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabularx}{\textwidth}{>{\bfseries}p{3cm} X X}
+    \rowcolor{pfeheader}
+    \textcolor{white}{Critère} & \textcolor{white}{\textbf{Shared Platform}} &
+    \textcolor{white}{\textbf{Dedicated Instance}} \\
+    \midrule
+    Isolation     & Logique (groupes d'agents) & Forte (namespace dédié) \\
+    Coût ressources & Faible (mutualisé) & Élevé (pile complète par client) \\
+    Cas d'usage   & PME, tenants peu sensibles & Banque, santé, défense \\
+    Mise en œuvre & Sprints 1–6 & Script \texttt{deploy-tenant.sh} (Sprint~7) \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\section{Pipeline de données : Suricata \texorpdfstring{$\rightarrow$}{->} Wazuh \texorpdfstring{$\rightarrow$}{->} TheHive \texorpdfstring{$\rightarrow$}{->} IA}
+\label{sec:pipeline}
+
+Le cœur fonctionnel de la plateforme est une chaîne de traitement asynchrone qui
+transforme un événement réseau brut en une alerte enrichie et actionnable. La
+figure~\ref{fig:pipeline-seq} en donne le diagramme de séquence.
+
+\begin{enumerate}
+  \item \textbf{Détection} : Suricata observe le trafic de l'hôte et écrit ses
+        alertes dans \texttt{/var/log/suricata/eve.json} (format JSON).
+  \item \textbf{Collecte} : Wazuh Manager lit ce fichier via une directive
+        \texttt{localfile}, génère une alerte normalisée et déclenche
+        l'intégrateur \texttt{custom-w2thive.py}.
+  \item \textbf{Gestion de cas} : l'intégrateur traduit l'alerte au format
+        TheHive et la pousse via \texttt{POST /api/alert}.
+  \item \textbf{Triage IA (N1)} : le bot interroge TheHive toutes les 15~s,
+        détecte les nouvelles alertes et soumet chacune au LLM (sortie JSON
+        stricte) pour un verdict, une urgence et une technique MITRE ATT\&CK.
+  \item \textbf{Investigation IA (N2)} : pour les vrais positifs, un rapport RCA
+        est produit de façon déterministe (playbook par type d'attaque).
+  \item \textbf{Enrichissement} : le bot met à jour l'alerte via
+        \texttt{PATCH /api/alert}, que l'analyste consulte pour décision.
+\end{enumerate}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{figures/fig3-4-pipeline-sequence}
+  \caption{Diagramme de séquence du pipeline de données, de l'attaque à
+           l'alerte enrichie.}
+  \label{fig:pipeline-seq}
+\end{figure}
+
+\paragraph{Conclusion.}
+L'architecture conçue concilie distribution, résilience et sécurité Zero-Trust
+sous une forte contrainte de ressources. Le chapitre suivant détaille sa
+réalisation effective, sprint par sprint.

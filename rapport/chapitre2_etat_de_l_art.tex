@@ -1,0 +1,365 @@
+% =====================================================================
+%  Chapitre 2 — État de l'Art
+%  PFE : SIEM Cloud-Native augmenté par l'IA
+% ---------------------------------------------------------------------
+%  Préambule requis (cf. chapitre1_introduction.tex) :
+%   babel(french), graphicx, booktabs, tabularx, xcolor[table],
+%   hyperref, caption
+% =====================================================================
+
+\definecolor{pfeheader}{HTML}{1F3B57}
+\definecolor{pferow}{HTML}{EAF0F6}
+
+\chapter{État de l'Art}
+\label{chap:etat-art}
+
+Avant de concevoir la plateforme, il convient de situer les briques
+technologiques mobilisées par rapport à l'existant. Ce chapitre passe en revue
+l'évolution des SIEM, le rôle de Kubernetes en cybersécurité, les systèmes de
+détection d'intrusion (Suricata face à Snort), les plateformes SOAR (TheHive et
+Cortex) et, enfin, l'apport de l'intelligence artificielle au SOC. Une synthèse
+comparative justifie en conclusion les choix retenus pour le projet.
+
+\section{Les SIEM : du monolithique au distribué}
+\label{sec:siem}
+
+Un \textbf{SIEM} (\emph{Security Information and Event Management}) collecte les
+journaux d'événements hétérogènes (systèmes, réseau, applications), les
+normalise, les corrèle au moyen de règles, puis lève des alertes et offre des
+capacités de recherche et de visualisation. Historiquement, ces plateformes
+étaient déployées de façon \textbf{centralisée} sur des serveurs dédiés. La
+montée en charge et l'exigence de disponibilité ont conduit à des architectures
+\textbf{distribuées}, où collecte, indexation et restitution sont assurées par
+des composants indépendants et répliquables (figure~\ref{fig:siem-archi}).
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{figures/fig2-1-siem-mono-vs-distribue}
+  \caption{Architecture SIEM : modèle monolithique centralisé (gauche) versus
+           modèle distribué et répliquable (droite).}
+  \label{fig:siem-archi}
+\end{figure}
+
+Trois solutions dominent le paysage :
+
+\begin{itemize}
+  \item \textbf{Splunk} : référence propriétaire, très puissante (langage de
+        recherche SPL, riche écosystème d'applications), mais au modèle de
+        licence facturé au volume de données ingérées, ce qui en fait une
+        solution coûteuse à grande échelle.
+  \item \textbf{ELK / Elastic Stack} : suite \emph{Elasticsearch, Logstash,
+        Kibana} très flexible, devenue un véritable SIEM avec
+        \emph{Elastic Security}. Open-source à l'origine, elle demande
+        toutefois un effort d'intégration et de maintenance important.
+  \item \textbf{Wazuh} : plateforme open-source issue d'un \emph{fork} d'OSSEC,
+        combinant capacités \emph{HIDS} (détection sur hôte), gestion de
+        vulnérabilités, conformité et SIEM. Elle s'appuie sur un
+        \emph{indexer} OpenSearch et se prête naturellement à un déploiement
+        distribué et conteneurisé\footnote{Documentation officielle Wazuh :
+        \url{https://documentation.wazuh.com}.}.
+\end{itemize}
+
+\begin{figure}[H]
+  \centering
+  \begin{minipage}[c]{0.3\textwidth}\centering
+    \includegraphics[width=\linewidth,height=1.5cm,keepaspectratio]{splunk.png}\\[4pt]
+    \footnotesize Splunk
+  \end{minipage}\hfill
+  \begin{minipage}[c]{0.3\textwidth}\centering
+    \includegraphics[width=\linewidth,height=1.5cm,keepaspectratio]{elastic.png}\\[4pt]
+    \footnotesize Elastic Stack
+  \end{minipage}\hfill
+  \begin{minipage}[c]{0.3\textwidth}\centering
+    \includegraphics[width=\linewidth,height=1.5cm,keepaspectratio]{wazuh.png}\\[4pt]
+    \footnotesize Wazuh \textbf{(retenu)}
+  \end{minipage}
+  \caption{Principales solutions SIEM évaluées.}
+  \label{fig:logos-siem}
+\end{figure}
+
+Le tableau~\ref{tab:siem} compare ces trois solutions selon les critères
+pertinents pour un déploiement cloud-native.
+
+\begin{table}[H]
+  \centering
+  \caption{Comparaison des principales solutions SIEM.}
+  \label{tab:siem}
+  \rowcolors{2}{pferow}{white}
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabularx}{\textwidth}{>{\bfseries}p{3cm} X X X}
+    \rowcolor{pfeheader}
+    \textcolor{white}{Critère} & \textcolor{white}{\textbf{Splunk}} &
+    \textcolor{white}{\textbf{ELK / Elastic}} & \textcolor{white}{\textbf{Wazuh}} \\
+    \midrule
+    Licence        & Propriétaire        & Open-core / Elastic License & Open-source (GPL) \\
+    Modèle de coût & Au volume ingéré (élevé) & Infrastructure + support & Gratuit (infra seule) \\
+    Scalabilité    & Élevée (clusterisable) & Élevée (distribuée) & Élevée (distribuée) \\
+    Cloud-native   & Partielle (conteneurs) & Bonne & Bonne (manifests/Helm) \\
+    Détection hôte (HIDS) & Via agents/apps & Via Beats & Native (cœur du produit) \\
+    Communauté     & Large, commerciale  & Très large & Large, open-source \\
+    Cas d'usage PFE & Coût prohibitif    & Lourd à opérer & \textbf{Retenu} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+Wazuh a été retenu pour sa gratuité, sa double nature HIDS/SIEM et sa
+compatibilité avec un déploiement Kubernetes optimisé en ressources.
+
+\section{Kubernetes et la conteneurisation en cybersécurité}
+\label{sec:k8s}
+
+La \textbf{conteneurisation} (popularisée par Docker) encapsule une application
+et ses dépendances dans une image légère et portable, partageant le noyau de
+l'hôte — contrairement aux machines virtuelles, plus lourdes. La gestion d'un
+parc de conteneurs à l'échelle requiert un \textbf{orchestrateur} :
+\textbf{Kubernetes} (K8s) en est le standard. Il pilote de manière déclarative
+le cycle de vie des conteneurs : ordonnancement, mise à l'échelle,
+auto-réparation et exposition réseau (figure~\ref{fig:k8s-archi}).
+
+\begin{figure}[H]
+  \centering
+  \begin{minipage}[c]{0.32\textwidth}\centering
+    \includegraphics[width=\linewidth,height=1.7cm,keepaspectratio]{docker.png}\\[4pt]
+    \footnotesize Docker \emph{(conteneurisation)}
+  \end{minipage}\hspace{0.06\textwidth}
+  \begin{minipage}[c]{0.32\textwidth}\centering
+    \includegraphics[width=\linewidth,height=1.7cm,keepaspectratio]{kubernetes.png}\\[4pt]
+    \footnotesize Kubernetes \emph{(orchestration)}
+  \end{minipage}
+  \caption{De la conteneurisation (Docker) à l'orchestration (Kubernetes).}
+  \label{fig:logos-k8s}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{figures/fig2-2-kubernetes-archi}
+  \caption{Architecture de Kubernetes : plan de contrôle (\emph{control plane})
+           et nœuds de travail (\emph{worker nodes}).}
+  \label{fig:k8s-archi}
+\end{figure}
+
+Plusieurs objets K8s sont directement pertinents pour l'outillage de sécurité :
+
+\begin{itemize}
+  \item \textbf{DaemonSet} : garantit qu'un \emph{pod} s'exécute sur
+        \emph{chaque} nœud — idéal pour un agent de sécurité ou un IDS qui doit
+        observer le trafic de l'hôte (cas de Suricata).
+  \item \textbf{StatefulSet} : adapté aux composants à état (bases de données,
+        \emph{indexer}), avec une identité réseau et un stockage persistants.
+  \item \textbf{ConfigMap / Secret} : injectent configuration et données
+        sensibles sans reconstruire les images.
+\end{itemize}
+
+Kubernetes apporte en outre des mécanismes de sécurité intégrés essentiels au
+projet : le \textbf{RBAC} (\emph{Role-Based Access Control}) qui applique le
+moindre privilège, les \textbf{NetworkPolicies} qui filtrent le trafic entre
+\emph{pods} (pare-feu L3/L4 pour une approche \emph{Zero-Trust}), et les
+\emph{Pod Security Standards}. La résilience native (redémarrage automatique,
+\emph{Horizontal Pod Autoscaler}) répond directement à l'exigence de haute
+disponibilité d'un SIEM.
+
+\section{Les IDS/IPS : Suricata versus Snort}
+\label{sec:ids}
+
+Un \textbf{IDS} (\emph{Intrusion Detection System}) analyse le trafic réseau
+pour détecter des comportements malveillants ; en mode \textbf{IPS}, il peut en
+outre bloquer ce trafic. La détection repose principalement sur des
+\emph{signatures} (motifs connus) et, secondairement, sur l'analyse
+d'anomalies. Deux moteurs open-source font référence :
+
+\begin{itemize}
+  \item \textbf{Snort} : pionnier du domaine (édité par Cisco), au modèle
+        historiquement \emph{mono-thread}, doté d'un vaste corpus de règles.
+  \item \textbf{Suricata} : développé par l'OISF, nativement
+        \textbf{multi-thread} (meilleure exploitation des processeurs
+        multi-cœurs), capable d'identification protocolaire automatique et
+        produisant un journal structuré \texttt{eve.json} (format JSON),
+        directement exploitable par un SIEM\footnote{Open Information Security
+        Foundation (OISF) : \url{https://suricata.io}.}.
+\end{itemize}
+
+\begin{figure}[H]
+  \centering
+  \begin{minipage}[c]{0.4\textwidth}\centering
+    \includegraphics[width=\linewidth,height=1.8cm,keepaspectratio]{suricata.png}\\[4pt]
+    \footnotesize Suricata \textbf{(retenu)}
+  \end{minipage}\hspace{0.06\textwidth}
+  \begin{minipage}[c]{0.4\textwidth}\centering
+    \includegraphics[width=\linewidth,height=1.8cm,keepaspectratio]{snort.png}\\[4pt]
+    \footnotesize Snort
+  \end{minipage}
+  \caption{Les deux moteurs IDS/IPS open-source de référence : Suricata et Snort.}
+  \label{fig:logos-ids}
+\end{figure}
+
+La sortie JSON de Suricata et son débit supérieur en font un choix naturel pour
+un pipeline cloud-native : c'est précisément le fichier \texttt{eve.json} qui
+est ingéré par Wazuh dans ce projet. Le tableau~\ref{tab:ids} synthétise la
+comparaison ; la figure~\ref{fig:suricata} illustre le traitement multi-thread.
+
+\begin{table}[H]
+  \centering
+  \caption{Comparaison Suricata / Snort.}
+  \label{tab:ids}
+  \rowcolors{2}{pferow}{white}
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabularx}{\textwidth}{>{\bfseries}p{3.4cm} X X}
+    \rowcolor{pfeheader}
+    \textcolor{white}{Critère} & \textcolor{white}{\textbf{Snort}} &
+    \textcolor{white}{\textbf{Suricata}} \\
+    \midrule
+    Éditeur / origine     & Cisco (Sourcefire) & OISF \\
+    Architecture          & Mono-thread (historique) & \textbf{Multi-thread natif} \\
+    Performance multi-cœur & Limitée & Élevée \\
+    Identification protocolaire & Basique & Automatique (indépendante du port) \\
+    Format de sortie      & Unified2 / texte & \textbf{EVE JSON} (\texttt{eve.json}) \\
+    Compatibilité règles  & Règles Snort & Règles Snort + ET Open \\
+    Mode IPS              & Oui & Oui \\
+    Licence               & GPL & GPLv2 \\
+    Intégration SIEM      & Moyenne & \textbf{Excellente (JSON natif)} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.9\textwidth]{figures/fig2-3-suricata-pipeline}
+  \caption{Pipeline de traitement multi-thread de Suricata (capture
+           $\rightarrow$ décodage $\rightarrow$ détection $\rightarrow$ sortie
+           \texttt{eve.json}).}
+  \label{fig:suricata}
+\end{figure}
+
+\section{Les plateformes SOAR : TheHive et Cortex}
+\label{sec:soar}
+
+Le \textbf{SOAR} (\emph{Security Orchestration, Automation and Response})
+prolonge le SIEM : là où ce dernier \emph{détecte}, le SOAR \emph{orchestre la
+réponse}. Le couple open-source \textbf{TheHive} / \textbf{Cortex} est une
+référence du domaine :
+
+\begin{itemize}
+  \item \textbf{TheHive} : plateforme de gestion de cas (\emph{case
+        management}). Elle transforme les alertes en \emph{cases} structurés,
+        regroupe des \emph{observables} (IP, hash, URL, domaine) et permet la
+        collaboration des analystes.
+  \item \textbf{Cortex} : moteur d'analyse associé. Ses \emph{analyzers}
+        enrichissent automatiquement les observables (par exemple
+        géolocalisation d'IP, réputation, VirusTotal), et ses \emph{responders}
+        déclenchent des actions de réponse.
+\end{itemize}
+
+\begin{figure}[H]
+  \centering
+  \begin{minipage}[c]{0.4\textwidth}\centering
+    \includegraphics[width=\linewidth,height=1.4cm,keepaspectratio]{thehive.png}\\[4pt]
+    \footnotesize TheHive \emph{(gestion de cas)}
+  \end{minipage}\hspace{0.06\textwidth}
+  \begin{minipage}[c]{0.4\textwidth}\centering
+    \includegraphics[width=\linewidth,height=1.4cm,keepaspectratio]{cortex.png}\\[4pt]
+    \footnotesize Cortex \emph{(analyse / enrichissement)}
+  \end{minipage}
+  \caption{Le couple SOAR open-source TheHive \& Cortex.}
+  \label{fig:logos-soar}
+\end{figure}
+
+La figure~\ref{fig:soar} schématise le flux : une alerte devient un cas, dont
+les observables sont enrichis par Cortex avant décision de l'analyste. À noter
+que ce projet a fait un choix d'ingénierie spécifique sur la
+\emph{version} de TheHive (la version~4, sous licence ouverte AGPLv3, a été
+préférée à la version~5 dont le modèle de licence d'essai bridait les
+permissions nécessaires à l'automatisation) — point détaillé dans le chapitre
+de réalisation.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.92\textwidth]{figures/fig2-4-soar-thehive-cortex}
+  \caption{Flux SOAR : de l'alerte au cas enrichi (TheHive $\leftrightarrow$
+           Cortex).}
+  \label{fig:soar}
+\end{figure}
+
+\section{L'IA appliquée au SOC : état des lieux et perspectives}
+\label{sec:ia-soc}
+
+Face à la \emph{fatigue d'alerte}, l'intelligence artificielle est de plus en
+plus mobilisée pour assister, voire automatiser, le travail de l'analyste. On
+distingue plusieurs usages :
+
+\begin{itemize}
+  \item \textbf{Apprentissage automatique (ML)} : détection d'anomalies,
+        analyse comportementale des utilisateurs et entités (\emph{UEBA}),
+        priorisation des alertes et réduction des faux positifs.
+  \item \textbf{Traitement du langage et LLM} : les grands modèles de langage
+        (\emph{Large Language Models}) permettent de résumer une alerte,
+        d'expliquer une cause racine (\emph{Root Cause Analysis}, RCA) et de
+        proposer des recommandations en langage naturel.
+  \item \textbf{LLM locaux} : l'exécution sur site (par exemple via
+        \textbf{Ollama}) garantit la confidentialité — aucune donnée
+        sensible ne quitte l'infrastructure — au prix d'une puissance moindre
+        qu'un modèle hébergé dans le \emph{cloud}.
+\end{itemize}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[height=2cm,keepaspectratio]{ollama.png}\\[4pt]
+  {\footnotesize Ollama --- exécution de LLM en local (confidentialité)}
+  \caption{Ollama, moteur d'exécution de modèles de langage en local.}
+  \label{fig:logos-ollama}
+\end{figure}
+
+Ces approches comportent des \textbf{limites} qu'il faut connaître :
+latence d'inférence (particulièrement sur CPU), risque
+d'\emph{hallucination} des LLM, besoin d'explicabilité et de validation
+humaine, et dépendance à la qualité des données. C'est pourquoi le présent
+projet adopte une approche \textbf{hybride et prudente} : le triage de niveau~1
+est confié à un LLM local, tandis que l'investigation de niveau~2 (RCA) est
+produite de manière \emph{déterministe} par un moteur de playbooks, afin de
+garantir des analyses factuelles et reproductibles
+(figure~\ref{fig:ia-soc}). La validation humaine reste systématiquement
+requise avant toute action.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{figures/fig2-5-pipeline-ia-soc}
+  \caption{Pipeline d'analyse IA SOC : triage N1 (LLM local) puis
+           investigation N2 (RCA déterministe par playbook).}
+  \label{fig:ia-soc}
+\end{figure}
+
+\section{Tableau comparatif des solutions}
+\label{sec:comparatif}
+
+Le tableau~\ref{tab:synthese} synthétise, pour chaque brique fonctionnelle, la
+solution retenue, ses alternatives et la justification du choix, dans le
+contexte d'un PFE cloud-native sous contrainte de ressources.
+
+\begin{table}[H]
+  \centering
+  \caption{Synthèse des choix technologiques du projet.}
+  \label{tab:synthese}
+  \rowcolors{2}{pferow}{white}
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabularx}{\textwidth}{>{\bfseries}p{2.6cm} >{\raggedright\arraybackslash}p{2.7cm} >{\raggedright\arraybackslash}p{3cm} X}
+    \rowcolor{pfeheader}
+    \textcolor{white}{Catégorie} & \textcolor{white}{\textbf{Retenu}} &
+    \textcolor{white}{\textbf{Alternatives}} & \textcolor{white}{\textbf{Justification}} \\
+    \midrule
+    Orchestration & Kubernetes (Minikube) & Docker Swarm, Nomad & Standard de facto, résilience et RBAC/NetworkPolicies natifs. \\
+    SIEM          & Wazuh                & Splunk, ELK/Elastic & Open-source, HIDS+SIEM, déploiement distribué optimisable. \\
+    IDS réseau    & Suricata             & Snort & Multi-thread et sortie \texttt{eve.json} JSON intégrable au SIEM. \\
+    SOAR          & TheHive \& Cortex    & Shuffle, custom & Gestion de cas mature + enrichissement \emph{threat intel}. \\
+    Moteur IA     & Ollama + LLM local   & API cloud (OpenAI\dots) & Confidentialité (100\% local), pas de fuite de données. \\
+    Triage N1     & LLM (\texttt{qwen2:1.5b}) & Règles seules & Raisonnement contextuel sur les signatures. \\
+    Investigation N2 & Playbook déterministe & LLM \emph{free-form} & Analyses factuelles et reproductibles sur petit modèle CPU. \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\paragraph{Conclusion.}
+Cet état de l'art a montré la convergence de cinq domaines — SIEM distribué,
+orchestration Kubernetes, détection réseau, SOAR et IA appliquée au SOC — au
+service d'une supervision de sécurité cloud-native. Les choix retenus
+(Wazuh, Suricata, TheHive~4/Cortex, Ollama) privilégient l'open-source,
+l'intégrabilité et la sobriété en ressources. Le chapitre suivant analyse les
+besoins fonctionnels et non fonctionnels qui découlent de ces choix.

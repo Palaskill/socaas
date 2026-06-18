@@ -1,0 +1,162 @@
+% =====================================================================
+%  Chapitre 5 — Tests & Validation
+% =====================================================================
+\definecolor{pfeheader}{HTML}{1F3B57}
+\definecolor{pferow}{HTML}{EAF0F6}
+
+\chapter{Tests \& Validation}
+\label{chap:tests}
+
+La validation de la plateforme suit une stratégie à trois niveaux
+(figure~\ref{fig:tests}) : des \textbf{tests unitaires} ciblant la logique de
+chaque composant, des \textbf{tests d'intégration} vérifiant la chaîne de bout
+en bout, et des \textbf{tests de charge} éprouvant la résilience sous attaque.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.8\textwidth]{figures/fig5-1-strategie-tests}
+  \caption{Stratégie de tests en trois niveaux.}
+  \label{fig:tests}
+\end{figure}
+
+\section{Tests unitaires par composant}
+\label{sec:tests-unitaires}
+
+\paragraph{Module IA SOC.}
+La logique du bot d'analyse a fait l'objet d'une \textbf{suite de tests
+automatisés} (19~tests, bibliothèque standard \texttt{unittest}), dans laquelle
+Ollama et TheHive sont \emph{simulés} (\emph{mocked}) afin d'éprouver la seule
+logique de décision, sans dépendance externe. Le tableau~\ref{tab:tests-unit} en
+résume la couverture.
+
+\begin{table}[H]
+  \centering
+  \caption{Couverture de la suite de tests unitaires du bot IA.}
+  \label{tab:tests-unit}
+  \rowcolors{2}{pferow}{white}
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabularx}{\textwidth}{>{\bfseries}p{4cm} X >{\centering\arraybackslash}p{1.6cm}}
+    \rowcolor{pfeheader}
+    \textcolor{white}{Catégorie} & \textcolor{white}{\textbf{Objet vérifié}} &
+    \textcolor{white}{\textbf{Statut}} \\
+    \midrule
+    Briques unitaires   & Signature IP-agnostique, extraction d'IoC, validation N1, floor de sévérité, N2 templated, disjoncteur. & \checkmark \\
+    Pipeline (boucle)   & Voie LLM, déduplication exacte, collapse de flood distribué, mode flood, budget LLM, repli heuristique. & \checkmark \\
+    Anti-fuite mémoire  & Purge des signatures expirées, plafond du cache d'alertes traitées. & \checkmark \\
+    Enrichissement      & Sections N1/N2 du PATCH, marqueur d'idempotence, bandeau anti-flood. & \checkmark \\
+    Intégration Wazuh   & \texttt{custom-w2thive.py} : mapping de sévérité, endpoint \texttt{/api/alert}, en-tête Bearer. & \checkmark \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\paragraph{Santé des composants.}
+Chaque service expose un point de contrôle vérifié individuellement
+(tableau~\ref{tab:sante}).
+
+\begin{table}[H]
+  \centering
+  \caption{Tests de santé par composant.}
+  \label{tab:sante}
+  \rowcolors{2}{pferow}{white}
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabularx}{\textwidth}{>{\bfseries}p{3.6cm} X >{\centering\arraybackslash}p{1.6cm}}
+    \rowcolor{pfeheader}
+    \textcolor{white}{Composant} & \textcolor{white}{\textbf{Test}} &
+    \textcolor{white}{\textbf{Résultat}} \\
+    \midrule
+    Wazuh Manager       & Authentification API REST $\rightarrow$ jeton JWT & \checkmark \\
+    Wazuh Indexer       & \emph{Cluster health} OpenSearch & \checkmark \\
+    TheHive 4           & \texttt{/api/status} (HTTP 401 = auth active) & \checkmark \\
+    Cortex 3.1.7        & \texttt{/api/status} $\rightarrow$ version & \checkmark \\
+    cortex-elasticsearch & \emph{Cluster health} (ES 7.17.12 partagé) & \checkmark \\
+    Ollama              & \texttt{/api/tags} $\rightarrow$ \texttt{qwen2:1.5b} & \checkmark \\
+    AI SOC Bot          & Pipeline N1 (LLM) + N2 (playbook) $\rightarrow$ PATCH & \checkmark \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\section{Tests d'intégration (chaîne E2E)}
+\label{sec:tests-integration}
+
+Le test d'intégration valide l'enchaînement complet des composants
+(section~\ref{sec:pipeline}, figure~\ref{fig:pipeline-seq}). Une alerte injectée
+en tête de chaîne doit ressortir, en fin de chaîne, sous forme d'alerte TheHive
+enrichie par l'IA. Les jalons vérifiés sont : (i)~l'écriture de
+\texttt{eve.json} par Suricata ; (ii)~la génération de l'alerte Wazuh et le
+déclenchement de l'intégrateur ; (iii)~la création de l'alerte côté TheHive via
+\texttt{POST /api/alert} ; (iv)~la détection par le bot et l'appel au LLM ;
+(v)~la mise à jour de l'alerte via \texttt{PATCH /api/alert} avec les sections
+\emph{Triage N1} et \emph{Investigation N2}. La présence du marqueur
+d'idempotence dans la description garantit qu'une alerte déjà enrichie n'est pas
+retraitée.
+
+\section{Test de charge (simulation d'attaque nmap)}
+\label{sec:tests-charge}
+
+Deux scénarios offensifs sont rejoués depuis l'hôte.
+
+\paragraph{Scénario nominal.}
+Un balayage \texttt{nmap -sS -A 10.244.0.0/16} déclenche les signatures
+Suricata, provoquant la création puis l'enrichissement d'alertes. Ce scénario
+constitue la démonstration de référence (soutenance).
+
+\paragraph{Scénario de surcharge (flood / DDoS).}
+Un balayage massif (\texttt{nmap -sS -p- -{}-min-rate 5000}) ou un \emph{SYN
+flood} génère un volume d'alertes quasi identiques. Ce scénario éprouve la
+protection \emph{anti-flood} du pipeline (section~\ref{sec:sprint6},
+figure~\ref{fig:bot-activite}). Le tableau~\ref{tab:charge} contraste le
+comportement attendu sans et avec cette protection — le comportement \og avec
+protection\fg{} étant vérifié par les tests unitaires de la
+section~\ref{sec:tests-unitaires}.
+
+\begin{table}[H]
+  \centering
+  \caption{Comportement du pipeline sous surcharge d'alertes.}
+  \label{tab:charge}
+  \rowcolors{2}{pferow}{white}
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabularx}{\textwidth}{>{\bfseries}p{3.4cm} X X}
+    \rowcolor{pfeheader}
+    \textcolor{white}{Aspect} & \textcolor{white}{\textbf{Sans protection}} &
+    \textcolor{white}{\textbf{Avec protection}} \\
+    \midrule
+    Appels LLM       & $\approx$ nombre d'alertes (non borné) & $\leq$ budget par cycle ; mode heuristique au-delà \\
+    Alertes répétées & Toutes analysées & Collapse par signature (y compris flood distribué) \\
+    File d'attente   & Croissance non bornée & Bornée (back-pressure) \\
+    Mémoire du bot   & Fuite possible (état non purgé) & Bornée (purge périodique) \\
+    Stabilité cluster & Risque \texttt{OOMKilled} & Stable (dégradation gracieuse) \\
+    Visibilité SOC   & Noyée sous le bruit & Alerte agrégée \og DDoS détecté\fg{} (règle Wazuh) \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\section{Résultats et captures d'écran}
+\label{sec:resultats}
+
+Les preuves visuelles ci-dessous illustrent le résultat de la chaîne complète.
+
+\begin{figure}[H]
+  \centering
+  \screenshot{capture-wazuh-dashboard.png}{0.9\textwidth}{Tableau de bord Wazuh : alertes Suricata}
+  \caption{Tableau de bord Wazuh — visualisation des alertes réseau Suricata.}
+  \label{fig:cap-wazuh}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \screenshot{capture-thehive-alerte.png}{0.9\textwidth}{Alerte TheHive enrichie : sections Triage N1 et Investigation N2}
+  \caption{Alerte TheHive enrichie par l'IA (Triage N1 et Investigation N2).}
+  \label{fig:cap-thehive}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \screenshot{capture-bot-logs.png}{0.9\textwidth}{Journaux du bot IA : pipeline N1 et anti-flood}
+  \caption{Journaux du bot IA SOC montrant le pipeline de triage en action.}
+  \label{fig:cap-bot}
+\end{figure}
+
+\paragraph{Synthèse.}
+L'ensemble des tests confirme que la plateforme remplit ses fonctions :
+détection, corrélation, gestion de cas, enrichissement automatisé et résilience
+sous charge. Le chapitre suivant en discute le bilan et les limites.

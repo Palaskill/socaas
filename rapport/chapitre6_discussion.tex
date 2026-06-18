@@ -1,0 +1,120 @@
+% =====================================================================
+%  Chapitre 6 — Discussion & Perspectives
+% =====================================================================
+\definecolor{pfeheader}{HTML}{1F3B57}
+\definecolor{pferow}{HTML}{EAF0F6}
+
+\chapter{Discussion \& Perspectives}
+\label{chap:discussion}
+
+Ce chapitre prend du recul sur le travail réalisé : il dresse le bilan des
+objectifs, expose honnêtement les limites du \emph{Proof of Concept} (POC),
+puis trace les axes d'amélioration et les recommandations pour une mise en
+production.
+
+\section{Bilan des objectifs atteints}
+\label{sec:bilan}
+
+L'ensemble des objectifs fixés au chapitre~\ref{chap:introduction} a été atteint.
+Le tableau~\ref{tab:bilan} met en regard chaque objectif et sa preuve de
+réalisation.
+
+\begin{table}[H]
+  \centering
+  \caption{Matrice de traçabilité objectifs $\rightarrow$ réalisation.}
+  \label{tab:bilan}
+  \rowcolors{2}{pferow}{white}
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabularx}{\textwidth}{X >{\raggedright\arraybackslash}p{4.4cm} >{\centering\arraybackslash}p{1.4cm}}
+    \rowcolor{pfeheader}
+    \textcolor{white}{Objectif} & \textcolor{white}{\textbf{Preuve / livrable}} &
+    \textcolor{white}{\textbf{Statut}} \\
+    \midrule
+    Déploiement distribué de Wazuh & Pile K8s (Sprints 2) & \checkmark \\
+    Résilience (auto-healing, scaling) & Probes + HPA (Sprint 3) & \checkmark \\
+    Détection réseau (IDS) & Suricata DaemonSet (Sprint 4) & \checkmark \\
+    Chaîne SOAR & TheHive 4 + Cortex (Sprint 5) & \checkmark \\
+    Module IA (N1/N2) & Bot + 19 tests (Sprint 6) & \checkmark \\
+    Sécurité Zero-Trust & RBAC + 9 NetworkPolicies (Sprint 1) & \checkmark \\
+    Multi-tenant & \texttt{deploy-tenant.sh} (Sprint 7) & \checkmark \\
+    Robustesse face au DDoS & Anti-flood + corrélation Wazuh & \checkmark \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\section{Limites du POC}
+\label{sec:limites}
+
+Le caractère exploratoire et la contrainte matérielle imposent plusieurs
+limites, qu'il importe d'expliciter :
+
+\begin{itemize}
+  \item \textbf{Mémoire et single-node.} Le cluster mono-nœud de 12~Go interdit
+        la haute disponibilité réelle : un seul Manager, un seul Indexer, pas de
+        réplication de Cassandra ni d'Elasticsearch.
+  \item \textbf{IA sur CPU.} L'inférence du LLM sur processeur induit une latence
+        de l'ordre de quelques dizaines de secondes à quelques minutes par
+        alerte, incompatible avec un SOC traitant des centaines d'alertes par
+        minute. C'est aussi la raison du choix d'un N2 déterministe.
+  \item \textbf{Couplage visuel partiel.} Wazuh et TheHive conservent des
+        tableaux de bord distincts ; la consolidation en un \emph{single pane of
+        glass} reste théorique faute de ressources.
+  \item \textbf{Gestion des secrets.} Les clés d'API figurent en clair dans les
+        manifests, acceptable pour un POC mais proscrit en production.
+  \item \textbf{Persistance limitée.} Certains volumes (POC) reposent sur des
+        mécanismes éphémères et exigent un \emph{bootstrap} après redémarrage.
+\end{itemize}
+
+\section{Perspectives d'amélioration}
+\label{sec:perspectives}
+
+L'architecture cloud-native conçue est, par construction, extensible. La
+figure~\ref{fig:prod} esquisse une cible de production, dont les axes principaux
+sont :
+
+\begin{itemize}
+  \item \textbf{TLS / mTLS inter-pods.} Déployer un \emph{service mesh} (Istio,
+        Linkerd) pour chiffrer et authentifier mutuellement les communications
+        internes, complétant les NetworkPolicies.
+  \item \textbf{GPU pour le module IA.} Rattacher des nœuds NVIDIA et substituer
+        un modèle plus capable (\texttt{llama3-70b}) à \texttt{qwen2:1.5b} pour
+        réduire la latence et permettre un N2 généré par le LLM.
+  \item \textbf{GitOps (ArgoCD).} Gérer la plateforme de façon déclarative
+        depuis un dépôt Git, avec réconciliation automatique et auditabilité.
+  \item \textbf{Production multi-cluster.} Isoler chaque tenant critique sur son
+        propre cluster, au-delà de l'isolation par namespace.
+\end{itemize}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{figures/fig6-1-cible-production}
+  \caption{Architecture cible de production : GitOps, secrets managés, mTLS,
+           nœuds GPU et multi-cluster.}
+  \label{fig:prod}
+\end{figure}
+
+\section{Recommandations pour une mise en production}
+\label{sec:recommandations}
+
+Le tableau~\ref{tab:reco} synthétise les recommandations, par axe, pour faire
+évoluer le POC vers une plateforme opérationnelle.
+
+\begin{table}[H]
+  \centering
+  \caption{Recommandations pour une mise en production.}
+  \label{tab:reco}
+  \rowcolors{2}{pferow}{white}
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabularx}{\textwidth}{>{\bfseries}p{3cm} X X}
+    \rowcolor{pfeheader}
+    \textcolor{white}{Axe} & \textcolor{white}{\textbf{Action}} &
+    \textcolor{white}{\textbf{Bénéfice}} \\
+    \midrule
+    Disponibilité & Cluster multi-nœuds, réplication (Indexer, Cassandra, ES) & Haute disponibilité \\
+    Sécurité      & Vault (secrets), mTLS, \emph{Pod Security Standards} & Réduction de la surface d'attaque \\
+    CI/CD         & Scan d'images (Trivy), GitOps (ArgoCD) & Chaîne logicielle de confiance \\
+    Performance IA & Nœuds GPU, modèle large & Latence d'analyse réduite \\
+    Observabilité & Métriques, traces, \emph{single pane of glass} & Supervision unifiée \\
+    \bottomrule
+  \end{tabularx}
+\end{table}

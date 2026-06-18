@@ -1,0 +1,35 @@
+% =====================================================================
+%  Conclusion Générale
+% =====================================================================
+\chapter*{Conclusion Générale}
+\addcontentsline{toc}{chapter}{Conclusion Générale}
+\markboth{Conclusion Générale}{Conclusion Générale}
+
+Ce projet de fin d'études avait pour ambition de concevoir, déployer et valider
+une plateforme SIEM/SOC \emph{cloud-native}, distribuée et résiliente, capable
+d'automatiser une partie du travail d'analyse grâce à l'intelligence
+artificielle, le tout sous une forte contrainte de ressources matérielles.
+
+Au terme du travail, l'ensemble des objectifs a été atteint. Une pile complète
+a été déployée sur Kubernetes : Wazuh comme SIEM distribué, Suricata comme
+sonde de détection réseau, TheHive et Cortex comme couche d'orchestration et
+d'enrichissement, et un module d'intelligence artificielle assurant le triage
+(N1) par un modèle de langage local et l'investigation (N2) par un moteur de
+playbooks déterministe. La plateforme est sécurisée selon le principe du
+Zero-Trust (RBAC et NetworkPolicies), rendue résiliente par les sondes et
+l'auto-scaling, et industrialisée par un script de déploiement multi-tenant.
+
+Au-delà de l'assemblage de ces briques, le projet a apporté une contribution
+spécifique sur la \textbf{résilience de la chaîne d'analyse elle-même} : la mise
+en évidence, puis la résolution, du risque qu'un flux massif d'alertes (DDoS)
+ne sature le pipeline d'IA et ne provoque un déni de service auto-infligé. La
+réponse — corrélation côté Wazuh et back-pressure côté bot — a été validée par
+une suite de tests automatisés.
+
+Ce travail demeure un \emph{Proof of Concept} : la contrainte mono-nœud et
+l'inférence sur CPU en limitent la portée opérationnelle. Néanmoins,
+l'architecture conçue est intrinsèquement extensible, et les perspectives
+tracées (mTLS, nœuds GPU, GitOps, production multi-cluster) dessinent un chemin
+crédible vers une exploitation réelle. Sur le plan personnel, ce projet a permis
+de consolider des compétences transverses en DevSecOps, en orchestration
+Kubernetes et en application pragmatique de l'IA à la cybersécurité.

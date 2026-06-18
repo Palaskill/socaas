@@ -1,0 +1,6 @@
+flowchart LR
+    NIC["Interface réseau<br/>(hostNetwork)"] --> ACQ["Acquisition<br/>de paquets"]
+    ACQ --> DEC["Décodage<br/>+ flux/streams"]
+    DEC --> DET["Moteur de détection<br/>(règles ET/Snort)"]
+    DET --> OUT["Sortie EVE<br/>(eve.json)"]
+    OUT --> WZ["Wazuh Manager<br/>(localfile)"]

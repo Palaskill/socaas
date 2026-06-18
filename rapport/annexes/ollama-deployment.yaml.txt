@@ -1,0 +1,52 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ollama
+  namespace: soc-tools
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ollama
+  template:
+    metadata:
+      labels:
+        app: ollama
+    spec:
+      containers:
+      - name: ollama
+        image: ollama/ollama:latest
+        command: ["/bin/sh", "-c"]
+        args: ["ollama serve & sleep 5 && ollama pull qwen2:1.5b && wait"]
+        ports:
+        - containerPort: 11434
+        resources:
+          requests:
+            memory: "600Mi"
+            cpu: "250m"
+          limits:
+            # Bumpee a 2.2 Gi (mai 2026) pour heberger qwen2:1.5b (~934 Mo
+            # tensors + ~700 Mi serveur Ollama + KV cache). qwen2:0.5b ne
+            # produisait pas de N2 fiable (placeholders repetes) ; phi3:mini
+            # OOM en inference (KV cache 128k). qwen2:1.5b est le compromis.
+            memory: "2200Mi"
+            cpu: "1500m"
+        volumeMounts:
+        - name: ollama-storage
+          mountPath: /root/.ollama
+      volumes:
+      - name: ollama-storage
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ollama
+  namespace: soc-tools
+spec:
+  selector:
+    app: ollama
+  ports:
+  - protocol: TCP
+    port: 11434
+    targetPort: 11434

@@ -48,7 +48,7 @@ def send_alert():
         if groups:
             alert_data["tags"].extend(groups)
 
-        req = urllib.request.Request(hook_url + "/api/v1/alert")
+        req = urllib.request.Request(hook_url + "/api/alert")
         req.add_header('Content-Type', 'application/json')
         req.add_header('Authorization', f'Bearer {api_key}')
         data = json.dumps(alert_data).encode('utf-8')

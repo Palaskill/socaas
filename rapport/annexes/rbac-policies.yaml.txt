@@ -1,0 +1,121 @@
+# =============================================================
+# RBAC : Controle d'Acces Base sur les Roles
+# =============================================================
+# Ce fichier definit le "systeme de badges" du cluster.
+# Chaque namespace (wazuh, soc-tools, ai-module) a son propre 
+# ServiceAccount et ses permissions isolees.
+# =============================================================
+
+# --- Namespace : wazuh ---
+# ServiceAccount dedie pour les composants SIEM
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: wazuh-sa
+  namespace: wazuh
+  labels:
+    app.kubernetes.io/part-of: pfe-siem
+---
+# Role : Les permissions autorisees dans le namespace wazuh
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: wazuh-role
+  namespace: wazuh
+rules:
+  # Peut lire/lister les pods et services de son namespace
+  - apiGroups: [""]
+    resources: ["pods", "services", "configmaps", "secrets"]
+    verbs: ["get", "list", "watch"]
+  # Peut gerer les logs (necessaire pour Filebeat/Suricata)
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get", "list"]
+---
+# RoleBinding : Associe le badge (ServiceAccount) aux permissions (Role)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: wazuh-binding
+  namespace: wazuh
+subjects:
+  - kind: ServiceAccount
+    name: wazuh-sa
+    namespace: wazuh
+roleRef:
+  kind: Role
+  name: wazuh-role
+  apiGroup: rbac.authorization.k8s.io
+
+---
+# --- Namespace : soc-tools ---
+# ServiceAccount pour TheHive, Cortex et Ollama
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: soc-tools-sa
+  namespace: soc-tools
+  labels:
+    app.kubernetes.io/part-of: pfe-siem
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: soc-tools-role
+  namespace: soc-tools
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "services", "configmaps"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: soc-tools-binding
+  namespace: soc-tools
+subjects:
+  - kind: ServiceAccount
+    name: soc-tools-sa
+    namespace: soc-tools
+roleRef:
+  kind: Role
+  name: soc-tools-role
+  apiGroup: rbac.authorization.k8s.io
+
+---
+# --- Namespace : ai-module ---
+# ServiceAccount pour les futurs composants IA avances
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ai-module-sa
+  namespace: ai-module
+  labels:
+    app.kubernetes.io/part-of: pfe-siem
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ai-module-role
+  namespace: ai-module
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "services", "configmaps"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ai-module-binding
+  namespace: ai-module
+subjects:
+  - kind: ServiceAccount
+    name: ai-module-sa
+    namespace: ai-module
+roleRef:
+  kind: Role
+  name: ai-module-role
+  apiGroup: rbac.authorization.k8s.io

@@ -1,0 +1,22 @@
+flowchart TB
+    ATT["Attaquant<br/>(nmap / flood)"] -. "trafic" .-> SUR
+    subgraph CL["Cluster Kubernetes — Minikube (12 Go / 4 vCPU)"]
+      direction TB
+      subgraph NSW["Namespace : wazuh"]
+        direction TB
+        SUR["Suricata<br/>(DaemonSet)"] --> WM["Wazuh Manager<br/>(StatefulSet)"]
+        WM --> WI[("Wazuh Indexer<br/>OpenSearch")]
+        WI --> WD["Wazuh Dashboard"]
+      end
+      subgraph NSS["Namespace : soc-tools"]
+        direction TB
+        TH["TheHive 4"] --> CAS[("Cassandra")]
+        TH --> ES[("cortex-elasticsearch")]
+        CX["Cortex"] --> ES
+        BOT["AI SOC Bot"] --> OLL["Ollama<br/>(qwen2:1.5b)"]
+        BOT --> TH
+      end
+      WM -- "POST /api/alert" --> TH
+    end
+    WD --> ANA["Analyste SOC"]
+    TH --> ANA
